@@ -40,7 +40,7 @@ concurrency:
 env:
   GO_VERSION: '1.27.1'
   GOWORK: 'off'
-  HOST_SHA: ${{ inputs.host_sha || '65e651bc2b147367ddf42aaf43ed7091e8c4eb7a' }}
+  HOST_SHA: ${{ inputs.host_sha || 'd3899829a60962c0f1fe9d8d59017529b03b984a' }}
   ENGINE_SHA: ${{ inputs.engine_sha || '2732d34e4b32d5b5d1f8d36223d77b4813babaa7' }}
   ENGINE_REF: ${{ inputs.engine_ref || 'FlClashZ' }}
   CORE_VERSION: ${{ inputs.version || 'v1.19.34-z.1' }}
