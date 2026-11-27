@@ -4,6 +4,10 @@ on:
     branches: [candidate/diagnostics-closed-flows]
     paths:
       - 'tunnel/statistic/**'
+      - 'transport/xhttp/**'
+      - 'component/proxydialer/**'
+      - 'adapter/outboundgroup/**'
+      - 'dns/**'
       - '.github/workflows/validate-core-diagnostics.yml'
 permissions:
   contents: read
@@ -33,12 +37,12 @@ jobs:
         with:
           go-version: '1.27.1'
           cache-dependency-path: host/core/go.sum
-      - name: Test native tracker module and existing host regressions
+      - name: Test candidate modules and existing host regressions
         working-directory: host/core
         shell: pwsh
         run: |
-          go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m github.com/metacubex/mihomo/tunnel/statistic
-          if ($LASTEXITCODE -ne 0) { throw 'Native statistics tests failed' }
+          go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/dns
+          if ($LASTEXITCODE -ne 0) { throw 'Native candidate tests failed' }
           go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m ./...
           if ($LASTEXITCODE -ne 0) { throw 'Host tests failed' }
   race:
@@ -63,6 +67,6 @@ jobs:
         with:
           go-version: '1.27.1'
           cache-dependency-path: host/core/go.sum
-      - name: Check history concurrency
+      - name: Check candidate concurrency
         working-directory: host/core
-        run: go test -mod=readonly -race -count=1 -tags with_gvisor -timeout 10m -run '^TestClosedFlowHistory' github.com/metacubex/mihomo/tunnel/statistic
+        run: go test -mod=readonly -race -count=1 -tags with_gvisor -timeout 10m -run '^(TestClosedFlow|TestExpiredBusyTransport|TestChainDiagnostics|TestAdaptiveDelayScore|TestNetworkGeneration|TestDNSStages)' github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/dns
