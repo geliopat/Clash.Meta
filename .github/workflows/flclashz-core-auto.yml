@@ -58,8 +58,8 @@ jobs:
           # verification run, including replay, Windows build and race tests.
           validation=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46077612549")
           if [[ "$(jq -r .status <<< "$validation")" != completed ]]; then
-            echo "Consolidated candidate verification is not yet complete; no publication request." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            echo "::error::Consolidated validation must complete before a release build."
+            exit 1
           fi
           jq -e 'select(.head_sha == "5da6ffcdcd8b86882018752701f13fe4d0db5018" and .head_branch == "candidate/stage2-release" and .head_repository.full_name == "geliopat/Clash.Meta" and .conclusion == "success") | .id == 46077612549' <<< "$validation" >/dev/null
           jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46077612549/jobs?per_page=100")
@@ -117,17 +117,12 @@ jobs:
           # all existing core tags, including the manual release workflow.
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name | startswith("flclashz-core-v")) | .tag_name' > "$RUNNER_TEMP/core-tags"
           # /releases/latest returns 404 on a repository without releases.
-          latest_response=$(gh api --include "repos/$GITHUB_REPOSITORY/releases/latest" 2>&1) || {
-            if grep -Eq '^HTTP/[0-9.]+ 404( |$)' <<< "$latest_response"; then
-              latest_response=''
-            else
-              echo "::error::Unable to query latest release"
-              exit 1
-            fi
-          }
           latest=''
-          if [[ -n "$latest_response" ]]; then
-            latest=$(printf '%s\n' "$latest_response" | sed '1,/^\r\{0,1\}$/d' | jq -er '.tag_name')
+          if latest_response=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" 2>"$RUNNER_TEMP/latest-error"); then
+            latest=$(jq -er '.tag_name' <<< "$latest_response")
+          elif ! grep -Fq '(HTTP 404)' "$RUNNER_TEMP/latest-error"; then
+            cat "$RUNNER_TEMP/latest-error" >&2
+            exit 1
           fi
           if [[ "$latest" == flclashz-core-v* ]]; then
             mkdir -p "$RUNNER_TEMP/latest-core"
