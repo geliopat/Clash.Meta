@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"time"
+	"sync"
 
 	"github.com/metacubex/mihomo/common/callback"
 	N "github.com/metacubex/mihomo/common/net"
@@ -23,6 +24,8 @@ type URLTestOption struct {
 
 type URLTest struct {
 	*GroupBase
+	chainHealth chainHealthState
+	selectionMu sync.Mutex
 	selected       string
 	testUrl        string
 	expectedStatus string
@@ -52,13 +55,21 @@ func (u *URLTest) Set(name string) error {
 }
 
 func (u *URLTest) ForceSet(name string) {
+	u.selectionMu.Lock()
+	defer u.selectionMu.Unlock()
 	u.selected = name
 	u.fastSingle.Reset()
 }
 
 // DialContext implements C.ProxyAdapter
 func (u *URLTest) DialContext(ctx context.Context, metadata *C.Metadata) (c C.Conn, err error) {
-	proxy := u.fast(true)
+	if pinned, probe := chainProbeMember(u, ctx, metadata); probe {
+		if pinned == nil { return nil, errors.New("chain probe member unavailable") }
+		c, err = pinned.DialContext(ctx, metadata)
+		if err == nil { c.AppendToChains(u) }
+		return
+	}
+	proxy := chooseChainMember(u, ctx, metadata, u.fast(true))
 	c, err = proxy.DialContext(ctx, metadata)
 	if err == nil {
 		c.AppendToChains(u)
@@ -104,6 +115,8 @@ func (u *URLTest) healthCheck() {
 }
 
 func (u *URLTest) fast(touch bool) C.Proxy {
+	u.selectionMu.Lock()
+	defer u.selectionMu.Unlock()
 	// A rebuilt group starts on its first member, which subscriptions often fill
 	// with a traffic notice; held for the whole cache window, that pick outlasts
 	// the first health check and fails every connection meanwhile. The hold keeps
@@ -183,7 +196,7 @@ func (u *URLTest) MarshalJSON() ([]byte, error) {
 		"all":            all,
 		"testUrl":        u.testUrl,
 		"expectedStatus": u.expectedStatus,
-		"fixed":          u.selected,
+		"fixed":          u.chainFixed(),
 		"hidden":         u.Hidden(),
 		"icon":           u.Icon(),
 		"emptyFallback":  u.EmptyFallback().Name(),
