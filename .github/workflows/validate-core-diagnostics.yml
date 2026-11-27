@@ -1,0 +1,68 @@
+name: Validate isolated core diagnostics patch
+on:
+  push:
+    branches: [candidate/diagnostics-closed-flows]
+    paths:
+      - 'tunnel/statistic/**'
+      - '.github/workflows/validate-core-diagnostics.yml'
+permissions:
+  contents: read
+concurrency:
+  group: isolated-core-diagnostics
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      GOWORK: 'off'
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: geliopat/FlClashZ
+          ref: d3899829a60962c0f1fe9d8d59017529b03b984a
+          path: host
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          path: host/core/third_party/mihomo
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: host/core/go.sum
+      - name: Test native tracker module and existing host regressions
+        working-directory: host/core
+        shell: pwsh
+        run: |
+          go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m github.com/metacubex/mihomo/tunnel/statistic
+          if ($LASTEXITCODE -ne 0) { throw 'Native statistics tests failed' }
+          go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Host tests failed' }
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GOWORK: 'off'
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: geliopat/FlClashZ
+          ref: d3899829a60962c0f1fe9d8d59017529b03b984a
+          path: host
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          path: host/core/third_party/mihomo
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: host/core/go.sum
+      - name: Check history concurrency
+        working-directory: host/core
+        run: go test -mod=readonly -race -count=1 -tags with_gvisor -timeout 10m -run '^TestClosedFlowHistory' github.com/metacubex/mihomo/tunnel/statistic
