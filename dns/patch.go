@@ -19,6 +19,7 @@ type QueryRecord struct {
 	Initiator string
 	Upstream  string
 	Cached    bool
+	Stages    []string
 	Start     time.Time
 	Err       error
 }
@@ -59,6 +60,7 @@ func (r *Resolver) traceCacheHit(ctx context.Context, q D.Question, msg *D.Msg) 
 		Initiator: queryInitiator(ctx),
 		Upstream:  upstream,
 		Cached:    true,
+		Stages:    []string{"cache-hit"},
 		Start:     time.Now(),
 	})
 }
@@ -73,6 +75,7 @@ type exchangeTrace struct {
 
 	mu        sync.Mutex
 	upstreams map[*D.Msg]string
+	stages []string
 }
 
 type exchangeTraceKey struct{}
@@ -125,5 +128,8 @@ func (t *exchangeTrace) finish(msg *D.Msg, err error) {
 			})
 		}
 	}
+	t.mu.Lock()
+	record.Stages = append([]string(nil), t.stages...)
+	t.mu.Unlock()
 	t.notify(record)
 }
