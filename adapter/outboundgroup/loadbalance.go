@@ -13,7 +13,6 @@ import (
 	"github.com/metacubex/mihomo/common/lru"
 	N "github.com/metacubex/mihomo/common/net"
 	"github.com/metacubex/mihomo/common/utils"
-	"github.com/metacubex/mihomo/component/proxydialer"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 
@@ -122,21 +121,13 @@ func jumpHash(key uint64, buckets int32) int32 {
 
 // DialContext implements C.ProxyAdapter
 func (lb *LoadBalance) DialContext(ctx context.Context, metadata *C.Metadata) (c C.Conn, err error) {
-	if pinned, probe := lb.chainProbeMember(ctx, metadata); probe {
+	if pinned, probe := chainProbeMember(lb, ctx, metadata); probe {
 		if pinned == nil { return nil, errors.New("chain probe member unavailable") }
 		c, err = pinned.DialContext(ctx, metadata)
 		if err == nil { c.AppendToChains(lb) }
 		return
 	}
-	proxy := lb.Unwrap(metadata, true)
-	if metadata != nil && metadata.NetWork == C.TCP && metadata.Type == C.INNER {
-		if target, ok := proxydialer.NamedChainDialTarget(ctx, lb.Name()); ok {
-			if endpoint := chainEndpoint(target); endpoint != "" && endpoint == chainEndpoint(metadata.RemoteAddress()) {
-				proxy = lb.chainHealth.choose(endpoint, proxy, lb.GetProxies(false), time.Now(),
-					func(p C.Proxy) bool { return p.AliveForTestUrl(lb.testUrl) })
-			}
-		}
-	}
+	proxy := chooseChainMember(lb, ctx, metadata, lb.Unwrap(metadata, true))
 	c, err = proxy.DialContext(ctx, metadata)
 
 	if err == nil {
