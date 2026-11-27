@@ -26,6 +26,8 @@ type chainHealthState struct {
 	enabled bool
 	epoch uint64
 	probing bool
+	probeCancel context.CancelFunc
+	scheduleCancel context.CancelFunc
 	targets map[string]chainVerdict
 }
 
@@ -120,6 +122,8 @@ func setChainHealthEnabled(group chainHealthGroup, enabled bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.epoch++
+	if h.probeCancel != nil { h.probeCancel() }
+	if h.scheduleCancel != nil { h.scheduleCancel() }
 	h.enabled=enabled
 	h.targets=nil
 }
@@ -194,9 +198,17 @@ func probeChain(lb chainHealthGroup, ctx context.Context, owner C.Proxy, newProb
 	h.mu.Lock()
 	if !h.enabled || h.probing { h.mu.Unlock(); return nil,errors.New("chain health disabled or probe already running") }
 	h.probing=true
+	ctx, stopProbe := context.WithCancel(ctx)
+	h.probeCancel = stopProbe
 	epoch:=h.epoch
 	h.mu.Unlock()
-	defer func(){h.mu.Lock();h.probing=false;h.mu.Unlock()}()
+	defer func(){
+		stopProbe()
+		h.mu.Lock()
+		h.probing=false
+		h.probeCancel=nil
+		h.mu.Unlock()
+	}()
 	var results []ChainProbeResult
 	var good,bad []C.Proxy
 	var owned []C.Proxy
