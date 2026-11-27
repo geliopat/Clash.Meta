@@ -1,0 +1,123 @@
+name: Validate consolidated stage-two core
+on:
+  push:
+    branches: [candidate/stage2-release]
+    paths:
+      - 'tunnel/statistic/**'
+      - 'transport/xhttp/**'
+      - 'component/proxydialer/**'
+      - 'adapter/outboundgroup/**'
+      - 'dns/**'
+      - 'tools/**'
+      - '.github/workflows/validate-core-diagnostics.yml'
+permissions:
+  contents: read
+concurrency:
+  group: stage2-core-validation
+  cancel-in-progress: true
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Replay reviewed series from original Mihomo
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "FlClashZ CI"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --no-tags origin refs/heads/candidate/diagnostics-closed-flows
+          python tools/replay-flclashz-core.py --tag v1.19.34 --upstream-sha 0455d0d28c4526937380505153e65a843d8612e8 --branch candidate/verify-stage2 --worktree "$RUNNER_TEMP/replayed" --old-base 0455d0d28c4526937380505153e65a843d8612e8 --old-tip 53d2f4fc1cb56aaeba947a1a557eeafd48050737
+          git diff --exit-code 53d2f4fc1cb56aaeba947a1a557eeafd48050737 "$(git -C "$RUNNER_TEMP/replayed" rev-parse HEAD)" -- . ':!docs/flclashz-patch-stack.md'
+          git diff --exit-code 53d2f4fc1cb56aaeba947a1a557eeafd48050737 8d96f1bebf9d7b6ea2294b1c4d3413e4ea9ae544 -- . ':!docs/flclashz-external-core-review.md' ':!.github/workflows/validate-core-diagnostics.yml'
+  windows:
+    needs: replay
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      GOWORK: 'off'
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: geliopat/FlClashZ
+          ref: d3899829a60962c0f1fe9d8d59017529b03b984a
+          path: host
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: 53d2f4fc1cb56aaeba947a1a557eeafd48050737
+          path: host/core/third_party/mihomo
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: host/core/go.sum
+      - name: Test candidate modules and existing host regressions
+        working-directory: host/core
+        shell: pwsh
+        run: |
+          go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/dns
+          if ($LASTEXITCODE -ne 0) { throw 'Native candidate tests failed' }
+          go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Host tests failed' }
+      - name: Measure selection time and allocations on Windows
+        working-directory: host/core
+        shell: pwsh
+        run: |
+          go test -mod=readonly -tags with_gvisor -run '^$' -bench '^BenchmarkFlClashZBalanceSelection$' -benchmem -benchtime 300ms -count 3 github.com/metacubex/mihomo/adapter/outboundgroup
+          if ($LASTEXITCODE -ne 0) { throw 'Balance benchmark failed' }
+      - name: Build independent core and verify identity
+        working-directory: host/core
+        shell: pwsh
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          GOAMD64: v1
+        run: |
+          $out = Join-Path $env:GITHUB_WORKSPACE 'core-dist'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $exe = Join-Path $out 'FlClashCore.exe'
+          $flags = "-w -s -X github.com/metacubex/mihomo/constant.Version=v1.19.34 -X main.releaseVersion=v1.19.34-z.1 -X main.engineRevision=53d2f4fc1cb56aaeba947a1a557eeafd48050737 -X main.hostRevision=d3899829a60962c0f1fe9d8d59017529b03b984a"
+          go build -mod=readonly -trimpath -tags with_gvisor "-ldflags=$flags" -o $exe ./cmd/core
+          if ($LASTEXITCODE -ne 0) { throw 'Core build failed' }
+          $raw = & $exe --core-info
+          if ($LASTEXITCODE -ne 0) { throw 'Core info failed' }
+          $info = $raw | ConvertFrom-Json
+          if ($info.product -cne 'FlClashZ-core' -or $info.version -cne 'v1.19.34-z.1' -or $info.engineRevision -cne '53d2f4fc1cb56aaeba947a1a557eeafd48050737' -or $info.hostRevision -cne 'd3899829a60962c0f1fe9d8d59017529b03b984a' -or $info.ipcRevision -ne 1 -or $info.os -cne 'windows' -or $info.arch -cne 'amd64') { throw 'Incompatible identity' }
+          $raw | Set-Content -Encoding utf8NoBOM (Join-Path $out 'core-info.json')
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: stage2-core-validation
+          path: core-dist/
+          if-no-files-found: error
+  race:
+    needs: replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GOWORK: 'off'
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: geliopat/FlClashZ
+          ref: d3899829a60962c0f1fe9d8d59017529b03b984a
+          path: host
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: 53d2f4fc1cb56aaeba947a1a557eeafd48050737
+          path: host/core/third_party/mihomo
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: host/core/go.sum
+      - name: Check candidate concurrency
+        working-directory: host/core
+        run: go test -mod=readonly -race -count=1 -tags with_gvisor -timeout 10m -run '^(TestClosedFlow|TestExpiredBusyTransport|TestChainDiagnostics|TestChainHealth|TestXHTTPDial|TestXHTTPConn|TestAdaptiveDelayScore|TestNetworkGeneration|TestDNSStages)' github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/dns
