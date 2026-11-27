@@ -151,8 +151,8 @@ jobs:
           path: core-dist
       - name: Sign immutable core identity and executable hash
         env:
-          CORE_SIGNING_KEY: ${{ secrets.CORE_UPDATE_SIGNING_KEY }}
-          CORE_PUBLIC_KEY: ${{ vars.FLCLASHZ_CORE_UPDATE_PUBLIC_KEY }}
+          CORE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          CORE_PUBLIC_KEY: ${{ vars.FLCLASHZ_UPDATE_PUBLIC_KEY }}
         shell: bash
         run: |
           set -euo pipefail
