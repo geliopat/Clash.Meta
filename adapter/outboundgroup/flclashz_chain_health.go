@@ -1,0 +1,199 @@
+package outboundgroup
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"reflect"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/metacubex/http"
+	"github.com/metacubex/mihomo/component/ca"
+	C "github.com/metacubex/mihomo/constant"
+)
+
+// Chain health is deliberately scoped to one load-balance group instance,
+// TCP server endpoint, and actual member object. No global health changes.
+type chainHealthState struct {
+	mu sync.Mutex
+	enabled bool
+	epoch uint64
+	probing bool
+	targets map[string]chainVerdict
+}
+
+type chainVerdict struct {
+	expires time.Time
+	good, bad []C.Proxy
+}
+
+type ChainProbeResult struct {
+	Member string
+	Verified bool // requested member was actually used by the owner's dial
+	Healthy bool // verified HTTPS response with the expected status
+	Delay time.Duration
+	Error string
+}
+
+type chainProbeKey struct{}
+type chainProbePin struct {
+	group *LoadBalance
+	target string
+	member C.Proxy
+	used atomic.Bool
+}
+
+func sameChainMember(a,b C.Proxy) bool {
+	return a != nil && b != nil && reflect.TypeOf(a)==reflect.TypeOf(b) &&
+		reflect.TypeOf(a).Comparable() && a==b
+}
+
+func chainContains(members []C.Proxy, p C.Proxy) bool {
+	for _, member := range members { if sameChainMember(member,p) { return true } }
+	return false
+}
+
+func chainEligible(p C.Proxy) bool {
+	// Only concrete proxy transports; never DIRECT, reject, PASS or a nested
+	// group whose eventual leaf is unknown.
+	return p!=nil && p.Type()>=C.Shadowsocks && p.Type()<=C.GostRelay
+}
+
+func chainEndpoint(raw string) string {
+	host,port,err:=net.SplitHostPort(raw)
+	if err!=nil || host=="" || port=="" || len(raw)>512 { return "" }
+	return net.JoinHostPort(strings.ToLower(strings.TrimSuffix(host,".")),port)
+}
+
+// SetChainHealthEnabled is opt-in and resets all evidence. No subscriptions
+// or existing strategy defaults are changed.
+func (lb *LoadBalance) SetChainHealthEnabled(enabled bool) {
+	h:=&lb.chainHealth
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.epoch++
+	h.enabled=enabled
+	h.targets=nil
+}
+
+func (lb *LoadBalance) chainProbeMember(ctx context.Context,m *C.Metadata) (C.Proxy,bool) {
+	pin,_:=ctx.Value(chainProbeKey{}).(*chainProbePin)
+	if pin==nil || pin.group!=lb || m==nil || m.Type!=C.INNER ||
+		m.NetWork!=C.TCP || chainEndpoint(m.RemoteAddress())!=pin.target {
+		return nil,false
+	}
+	// Only a currently configured concrete member can be pinned. A second
+	// matching dial is not replayed; lack of a clean proof is inconclusive.
+	if !chainEligible(pin.member) || !chainContains(lb.GetProxies(false),pin.member) || !pin.used.CompareAndSwap(false,true) {
+		return nil,true
+	}
+	return pin.member,true
+}
+
+func (h *chainHealthState) choose(target string, normal C.Proxy, members []C.Proxy, now time.Time, alive func(C.Proxy)bool) C.Proxy {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.enabled { return normal }
+	v,ok:=h.targets[target]
+	if !ok { return normal }
+	if !now.Before(v.expires) { delete(h.targets,target); return normal }
+	if !chainContains(v.bad,normal) { return normal }
+	for _,p:=range members {
+		if chainEligible(p) && chainContains(v.good,p) && alive(p) { return p }
+	}
+	// No new route when the evidence is stale or no known-good member remains.
+	return normal
+}
+
+func (h *chainHealthState) publish(epoch uint64,target string,good,bad []C.Proxy,now time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.enabled || h.epoch!=epoch { return }
+	if len(good)==0 || len(bad)==0 {
+		delete(h.targets,target)
+		return
+	}
+	if h.targets==nil { h.targets=make(map[string]chainVerdict) }
+	for k,v:=range h.targets { if !now.Before(v.expires) { delete(h.targets,k) } }
+	if len(h.targets)>=64 {
+		var oldest string
+		var at time.Time
+		for k,v:=range h.targets { if at.IsZero() || v.expires.Before(at) { oldest,at=k,v.expires } }
+		delete(h.targets,oldest)
+	}
+	h.targets[target]=chainVerdict{expires:now.Add(time.Minute),good:good,bad:bad}
+}
+
+// ProbeChain performs explicitly requested synthetic HTTPS HEAD probes
+// through owner (the downstream proxy) with a scoped pin on this group's
+// front hop. It does not call URLTest or change selector state. Pooled
+// transports that never consult the pin yield inconclusive results.
+func (lb *LoadBalance) ProbeChain(ctx context.Context, owner C.Proxy, rawURL string, expected uint16) ([]ChainProbeResult,error) {
+	u,err:=url.Parse(rawURL)
+	if err!=nil || u.Scheme!="https" || u.Hostname()=="" || u.User!=nil || u.Fragment!="" || expected<200 || expected>599 {
+		return nil,errors.New("chain probe requires HTTPS URL and explicit HTTP status")
+	}
+	if !chainEligible(owner) || owner.ProxyInfo().DialerProxy!=lb.Name() {
+		return nil,errors.New("owner must be a concrete proxy using this dialer-proxy group")
+	}
+	target:=chainEndpoint(owner.Addr())
+	if target=="" { return nil,errors.New("owner server endpoint is invalid") }
+	h:=&lb.chainHealth
+	h.mu.Lock()
+	if !h.enabled || h.probing { h.mu.Unlock(); return nil,errors.New("chain health disabled or probe already running") }
+	h.probing=true
+	epoch:=h.epoch
+	h.mu.Unlock()
+	defer func(){h.mu.Lock();h.probing=false;h.mu.Unlock()}()
+	var results []ChainProbeResult
+	var good,bad []C.Proxy
+	for _,member:=range lb.GetProxies(false) {
+		if len(results)>=8 || ctx.Err()!=nil { break }
+		if !chainEligible(member) || sameChainMember(member,owner) || !member.AliveForTestUrl(lb.testUrl) { continue }
+		pin:=&chainProbePin{group:lb,target:target,member:member}
+		probeCtx,cancel:=context.WithTimeout(context.WithValue(ctx,chainProbeKey{},pin),5*time.Second)
+		start:=time.Now()
+		probeErr:=probeChainHTTPS(probeCtx,owner,u,expected)
+		cancel()
+		result:=ChainProbeResult{Member:member.Name(),Verified:pin.used.Load(),Delay:time.Since(start)}
+		if probeErr!=nil { result.Error=probeErr.Error() }
+		result.Healthy=result.Verified && probeErr==nil
+		results=append(results,result)
+		if ctx.Err()!=nil { break }
+		if result.Healthy { good=append(good,member) } else if result.Verified { bad=append(bad,member) }
+	}
+	if ctx.Err()!=nil { return results,ctx.Err() }
+	// Only comparative evidence with at least one successful alternative
+	// can influence new dials. All-fail does not blame front members.
+	h.publish(epoch,target,good,bad,time.Now())
+	return results,nil
+}
+
+func probeChainHTTPS(ctx context.Context,owner C.Proxy,u *url.URL,expected uint16) error {
+	tlsConfig,err:=ca.GetTLSConfig(ca.Option{})
+	if err!=nil { return err }
+	transport:=&http.Transport{
+		DialContext:func(ctx context.Context,network,address string)(net.Conn,error){
+			m:=&C.Metadata{NetWork:C.TCP,Type:C.INNER}
+			if err:=m.SetRemoteAddress(address);err!=nil{return nil,err}
+			return owner.DialContext(ctx,m)
+		},
+		TLSClientConfig:tlsConfig,
+		TLSHandshakeTimeout:5*time.Second,
+		DisableKeepAlives:true,
+	}
+	defer transport.CloseIdleConnections()
+	client:=&http.Client{Transport:transport,Timeout:5*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+	req,err:=http.NewRequestWithContext(ctx,http.MethodHead,u.String(),nil)
+	if err!=nil{return err}
+	resp,err:=client.Do(req)
+	if err!=nil{return err}
+	defer resp.Body.Close()
+	if uint16(resp.StatusCode)!=expected{return fmt.Errorf("chain probe HTTP status %d",resp.StatusCode)}
+	return nil
+}
