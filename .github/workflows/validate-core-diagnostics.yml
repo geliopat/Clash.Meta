@@ -45,6 +45,64 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native candidate tests failed' }
           go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m ./...
           if ($LASTEXITCODE -ne 0) { throw 'Host tests failed' }
+      - name: Measure selection time and allocations on Windows
+        working-directory: host/core
+        shell: pwsh
+        run: |
+          go test -mod=readonly -tags with_gvisor -run '^
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GOWORK: 'off'
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: geliopat/FlClashZ
+          ref: d3899829a60962c0f1fe9d8d59017529b03b984a
+          path: host
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          path: host/core/third_party/mihomo
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: host/core/go.sum
+      - name: Check candidate concurrency
+        working-directory: host/core
+        run: go test -mod=readonly -race -count=1 -tags with_gvisor -timeout 10m -run '^(TestClosedFlow|TestExpiredBusyTransport|TestChainDiagnostics|TestChainHealth|TestXHTTPDial|TestXHTTPConn|TestAdaptiveDelayScore|TestNetworkGeneration|TestDNSStages)' github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/dns
+ -bench '^BenchmarkFlClashZBalanceSelection
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GOWORK: 'off'
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: geliopat/FlClashZ
+          ref: d3899829a60962c0f1fe9d8d59017529b03b984a
+          path: host
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          path: host/core/third_party/mihomo
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: host/core/go.sum
+      - name: Check candidate concurrency
+        working-directory: host/core
+        run: go test -mod=readonly -race -count=1 -tags with_gvisor -timeout 10m -run '^(TestClosedFlow|TestExpiredBusyTransport|TestChainDiagnostics|TestChainHealth|TestXHTTPDial|TestXHTTPConn|TestAdaptiveDelayScore|TestNetworkGeneration|TestDNSStages)' github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/dns
+ -benchmem -benchtime 300ms -count 3 github.com/metacubex/mihomo/adapter/outboundgroup
+          if ($LASTEXITCODE -ne 0) { throw 'Balance benchmark failed' }
   race:
     runs-on: ubuntu-latest
     timeout-minutes: 45
