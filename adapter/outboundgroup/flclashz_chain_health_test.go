@@ -31,6 +31,7 @@ func (p *chainTestProxy) Addr() string { return p.addr }
 func (p *chainTestProxy) Type() C.AdapterType { return p.kind }
 func (p *chainTestProxy) ProxyInfo() C.ProxyInfo { return C.ProxyInfo{DialerProxy:p.group} }
 func (p *chainTestProxy) AliveForTestUrl(string) bool { return true }
+func (p *chainTestProxy) LastDelayForTestUrl(string) uint16 { return 10 }
 func (p *chainTestProxy) DialContext(ctx context.Context,m *C.Metadata)(C.Conn,error) { return p.dial(ctx,m) }
 func (p *chainTestProxy) Close() error { p.closed.Store(true);return nil }
 
@@ -116,4 +117,65 @@ func TestChainHealthIsolatedHTTPSProbeAndScopedSwitch(t *testing.T) {
 	if _,err:=named.DialContext(ctx,"tcp","other.example:443");!errors.Is(err,C.ErrNotSupport){t.Fatal("another target switched")}
 	lb.SetChainHealthEnabled(false)
 	if _,err:=named.DialContext(ctx,"tcp",target);!errors.Is(err,C.ErrNotSupport){t.Fatal("disabled health changed routing")}
+}
+
+func TestChainHealthAutomaticGroupsRespectManualSelection(t *testing.T) {
+	target := "backend.example:443"
+	bad := &chainTestProxy{name:"bad",kind:C.Vless,dial:func(context.Context,*C.Metadata)(C.Conn,error){return nil,C.ErrNotSupport}}
+	good := &chainTestProxy{name:"good",kind:C.Vless,dial:func(context.Context,*C.Metadata)(C.Conn,error){
+		left,right:=net.Pipe()
+		_ = right.Close()
+		return outbound.NewConn(left,outbound.NewBase(outbound.BaseOption{Name:"good",Type:C.Vless})),nil
+	}}
+	members := []P.ProxyProvider{&fakeProvider{name:"p",proxies:[]C.Proxy{bad,good}}}
+	opt := GroupCommonOption{Name:"Front",URL:testUrl}
+	u,err:=NewURLTest(opt,URLTestOption{},bad,members)
+	if err!=nil {t.Fatal(err)}
+	f,err:=NewFallback(opt,FallbackOption{},bad,members)
+	if err!=nil {t.Fatal(err)}
+	type selectableHealthGroup interface {
+		C.ProxyAdapter
+		chainHealthGroup
+		ForceSet(string)
+		SetChainHealthEnabled(bool)
+	}
+	for _,g:=range []selectableHealthGroup{u,f} {
+		t.Run(g.Type().String(),func(t *testing.T){
+			// Make URLTest's normal selection deterministic without changing
+			// its original delay-selection implementation.
+			g.SetChainHealthEnabled(true)
+			h:=g.chainState()
+			h.publish(h.epoch,target,[]C.Proxy{good},[]C.Proxy{bad},time.Now())
+			tunnel:=&chainTestTunnel{proxies:map[string]C.Proxy{"Front":adapter.NewProxy(g)}}
+			named:=proxydialer.NewByName("Front",tunnel)
+			g.ForceSet("bad")
+			if _,err:=named.DialContext(context.Background(),"tcp",target);!errors.Is(err,C.ErrNotSupport){
+				t.Fatalf("manual selection overridden: %v",err)
+			}
+			g.ForceSet("")
+			c,err:=named.DialContext(context.Background(),"tcp",target)
+			if err!=nil {t.Fatalf("automatic member not switched: %v",err)}
+			_ = c.Close()
+		})
+	}
+}
+
+func TestChainHealthSchedulerStopsOnDisable(t *testing.T) {
+	lb,err:=NewLoadBalance(GroupCommonOption{Name:"Front",URL:testUrl},LoadBalanceOption{},nil,nil)
+	if err!=nil {t.Fatal(err)}
+	lb.SetChainHealthEnabled(true)
+	ctx,cancel:=context.WithTimeout(context.Background(),3*time.Second)
+	defer cancel()
+	done:=make(chan error,1)
+	go func(){
+		// Invalid probe input gives a deterministic report without networking.
+		done<-lb.RunChainHealth(ctx,nil,nil,"",204,10*time.Second,func([]ChainProbeResult,error){
+			lb.SetChainHealthEnabled(false)
+		})
+	}()
+	select {
+	case err:=<-done:
+		if !errors.Is(err,context.Canceled){t.Fatalf("scheduler returned %v",err)}
+	case <-ctx.Done():t.Fatal("disabled scheduler did not stop")
+	}
 }
