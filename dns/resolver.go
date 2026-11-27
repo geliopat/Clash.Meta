@@ -223,9 +223,11 @@ func (r *Resolver) exchangeWithoutCacheAt(ctx context.Context, m *D.Msg, epoch u
 		}
 
 		if matched := r.matchPolicy(m); len(matched) != 0 {
+			traceDNSStage(ctx, "policy")
 			result, cache, err = batchExchange(ctx, matched, m)
 			return
 		}
+		traceDNSStage(ctx, "main")
 		result, cache, err = batchExchange(ctx, r.main, m)
 		return
 	}
@@ -308,6 +310,7 @@ func (r *Resolver) shouldOnlyQueryFallback(m *D.Msg) bool {
 
 func (r *Resolver) ipExchange(ctx context.Context, m *D.Msg) (msg *D.Msg, err error) {
 	if matched := r.matchPolicy(m); len(matched) != 0 {
+		traceDNSStage(ctx, "policy")
 		res := <-r.asyncExchange(ctx, matched, m)
 		return res.Msg, res.Error
 	}
@@ -315,10 +318,12 @@ func (r *Resolver) ipExchange(ctx context.Context, m *D.Msg) (msg *D.Msg, err er
 	onlyFallback := r.shouldOnlyQueryFallback(m)
 
 	if onlyFallback {
+		traceDNSStage(ctx, "fallback-domain")
 		res := <-r.asyncExchange(ctx, r.fallback, m)
 		return res.Msg, res.Error
 	}
 
+	traceDNSStage(ctx, "main")
 	msgCh := r.asyncExchange(ctx, r.main, m)
 
 	if r.fallback == nil { // directly return if no fallback servers are available
@@ -329,6 +334,7 @@ func (r *Resolver) ipExchange(ctx context.Context, m *D.Msg) (msg *D.Msg, err er
 
 	var fallbackMsg <-chan *result
 	if !r.fallbackLazyQuery {
+		traceDNSStage(ctx, "fallback-parallel")
 		fallbackMsg = r.asyncExchange(ctx, r.fallback, m)
 	}
 	res := <-msgCh
@@ -347,6 +353,7 @@ func (r *Resolver) ipExchange(ctx context.Context, m *D.Msg) (msg *D.Msg, err er
 	if fallbackMsg == nil {
 		fallbackMsg = r.asyncExchange(ctx, r.fallback, m)
 	}
+	traceDNSStage(ctx, "fallback-selected")
 	res = <-fallbackMsg
 	msg, err = res.Msg, res.Error
 	return
