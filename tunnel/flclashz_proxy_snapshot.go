@@ -1,11 +1,8 @@
 package tunnel
 
 import (
+	"sort"
 	"sync"
-	"maps"
-	"slices"
-
-	"github.com/metacubex/mihomo/adapter/provider"
 
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
@@ -47,10 +44,17 @@ func AllProxies() map[string]C.Proxy {
 		rebuilt[name] = proxy
 	}
 	versions := make(map[string]uint32, len(currentProviders))
-	names := slices.Sorted(maps.Keys(currentProviders))
-	if i := slices.Index(names, provider.ReservedName); i > 0 {
-		names = slices.Concat([]string{provider.ReservedName}, slices.Delete(names, i, i+1))
+	names := make([]string, 0, len(currentProviders))
+	for name := range currentProviders {
+		names = append(names, name)
 	}
+	// Mihomo reserves "default" for its internal provider. Keep it first,
+	// then order explicit providers lexically, as the old host cache did.
+	sort.Slice(names, func(i, j int) bool {
+		if names[i] == "default" { return names[j] != "default" }
+		if names[j] == "default" { return false }
+		return names[i] < names[j]
+	})
 	for _, name := range names {
 		p := currentProviders[name]
 		// Version before proxies. The other order can stamp a version newer
