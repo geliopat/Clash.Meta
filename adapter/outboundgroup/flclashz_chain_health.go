@@ -62,8 +62,11 @@ func (d scopedChainProbeDialer) DialContext(ctx context.Context, network, addres
 	if err:=d.lifetime.Err();err!=nil { return nil,err }
 	ctx,cancel:=context.WithCancel(context.WithValue(ctx,chainProbeKey{},d.pin))
 	stop:=context.AfterFunc(d.lifetime,cancel)
-	defer func(){stop();cancel()}()
-	return d.base.DialContext(ctx,network,address)
+	conn,err:=d.base.DialContext(ctx,network,address)
+	if err!=nil { stop(); cancel() }
+	// A successful stream can still depend on its dial context. Its
+	// lifetime remains bounded by the enclosing probe, not this call.
+	return conn,err
 }
 
 func (d scopedChainProbeDialer) ListenPacket(context.Context,string,string,netip.AddrPort)(net.PacketConn,error) {
@@ -138,7 +141,7 @@ func (h *chainHealthState) choose(target string, normal C.Proxy, members []C.Pro
 	v,ok:=h.targets[target]
 	if !ok { return normal }
 	if !now.Before(v.expires) { delete(h.targets,target); return normal }
-	if !chainContains(v.bad,normal) { return normal }
+	if !chainContains(v.bad,normal) || !chainContains(members,normal) { return normal }
 	for _,p:=range members {
 		if chainEligible(p) && chainContains(v.good,p) && alive(p) { return p }
 	}
@@ -201,7 +204,7 @@ func (lb *LoadBalance) ProbeChain(ctx context.Context, owner C.Proxy, newProbeOw
 			return scopedChainProbeDialer{base:base,pin:pin,lifetime:probeCtx}
 		})
 		if err != nil { cancel(); return results, err }
-		if probeOwner == nil || sameChainMember(probeOwner,owner) || chainContains(owned,probeOwner) {
+		if probeOwner == nil || sameChainMember(probeOwner,owner) || chainContains(owned,probeOwner) || chainContains(lb.GetProxies(false),probeOwner) {
 			cancel()
 			return results,errors.New("probe factory must return a new isolated owner")
 		}
