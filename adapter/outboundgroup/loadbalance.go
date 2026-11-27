@@ -303,6 +303,11 @@ func NewLoadBalance(option GroupCommonOption, loadBalanceOption LoadBalanceOptio
 		strategyFn = strategyRoundRobin(option.URL)
 	case "sticky-sessions":
 		strategyFn = strategyStickySessions(option.URL, withKey(getKeyWithSrcAndDst))
+	case "adaptive-balance":
+		if loadBalanceOption.HashKey != "" {
+			return nil, fmt.Errorf("%w: adaptive-balance does not hash", errHashKey)
+		}
+		strategyFn = strategyAdaptiveBalance(option.URL)
 	default:
 		return nil, fmt.Errorf("%w: %s", errStrategy, loadBalanceOption.Strategy)
 	}
