@@ -127,13 +127,13 @@ jobs:
           $info = $raw | ConvertFrom-Json
           if ($info.product -cne 'FlClashZ-core' -or $info.version -cne $env:CORE_VERSION -or $info.mihomoVersion -cne $upstream -or $info.engineRevision -cne $env:ENGINE_SHA -or $info.hostRevision -cne $env:HOST_SHA -or $info.ipcRevision -ne 1 -or $info.os -cne 'windows' -or $info.arch -cne 'amd64') { throw 'Incompatible identity' }
           $raw | Set-Content -Encoding utf8NoBOM (Join-Path $output 'core-info.json')
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: flclashz-core-windows-amd64
           path: core-dist/
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: github.event_name == 'workflow_dispatch' && inputs.publish == true
         with:
           name: core-release-request
