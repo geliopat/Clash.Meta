@@ -24,15 +24,18 @@ type ClosedFlow struct {
 }
 
 const (
-	MaxClosedFlowHistory = 1024
-	maxClosedFlowHops = 16
+	MaxClosedFlowHistory    = 1024
+	maxClosedFlowHops       = 16
 	maxClosedFlowLabelBytes = 128
 )
 
 type closedFlowHistory struct {
-	enabled atomic.Bool
-	mu sync.Mutex
-	ring []ClosedFlow
+	current atomic.Pointer[closedFlowBuffer]
+}
+
+type closedFlowBuffer struct {
+	mu          sync.Mutex
+	ring        []ClosedFlow
 	next, count int
 }
 
@@ -42,21 +45,22 @@ func (m *Manager) SetClosedFlowHistoryCapacity(capacity int) error {
 	if capacity < 0 || capacity > MaxClosedFlowHistory {
 		return fmt.Errorf("closed flow history capacity must be 0..%d", MaxClosedFlowHistory)
 	}
-	h := &m.closedFlows
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.ring = nil
+	var buffer *closedFlowBuffer
 	if capacity > 0 {
-		h.ring = make([]ClosedFlow, capacity)
+		buffer = &closedFlowBuffer{ring: make([]ClosedFlow, capacity)}
 	}
-	h.next, h.count = 0, 0
-	h.enabled.Store(capacity > 0)
+	// In-flight removals retain only their old buffer; they cannot leak
+	// records into a newly enabled history after clearing or reconfiguring.
+	m.closedFlows.current.Store(buffer)
 	return nil
 }
 
 // ClosedFlowHistory returns independent snapshots, newest first.
 func (m *Manager) ClosedFlowHistory() []ClosedFlow {
-	h := &m.closedFlows
+	h := m.closedFlows.current.Load()
+	if h == nil {
+		return []ClosedFlow{}
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := make([]ClosedFlow, 0, h.count)
@@ -79,7 +83,7 @@ func boundedFlowLabel(s string) string {
 	return strings.Clone(s)
 }
 
-func (h *closedFlowHistory) record(info *TrackerInfo) {
+func (h *closedFlowBuffer) record(info *TrackerInfo) {
 	if info == nil {
 		return
 	}
