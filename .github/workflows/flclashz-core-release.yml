@@ -156,4 +156,10 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "Release already exists"; exit 1
           fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+            echo "Tag already exists"; exit 1
+          else
+            status=$?
+            test "$status" = 2 || exit "$status"
+          fi
           gh release create "$tag" core-dist/FlClashCore.exe core-dist/core-manifest.json --target "$ENGINE_SHA" --title "FlClashZ core $CORE_VERSION" --notes "Mihomo revision: $ENGINE_SHA; host adapter revision: $HOST_SHA; IPC revision: 1; Windows amd64." --latest
