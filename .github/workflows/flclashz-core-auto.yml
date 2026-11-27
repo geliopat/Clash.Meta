@@ -186,54 +186,6 @@ jobs:
           $raw | Set-Content -Encoding utf8NoBOM (Join-Path $output 'core-info.json')
       - uses: actions/upload-artifact@v4
         with:
-          name: auto-core-windows-amd64
+          name: core-release-request
           path: core-dist/
           if-no-files-found: error
-
-  publish:
-    needs: [prepare, windows]
-    if: needs.prepare.outputs.build == 'true' && github.ref == 'refs/heads/FlClashZ'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    env:
-      ENGINE_SHA: ${{ needs.prepare.outputs.engine }}
-      HOST_SHA: ${{ needs.prepare.outputs.host }}
-      CORE_VERSION: ${{ needs.prepare.outputs.version }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-go@v6
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: auto-core-windows-amd64
-          path: core-dist
-      - name: Sign with existing FlClashZ Ed25519 key
-        env:
-          CORE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-          CORE_PUBLIC_KEY: ${{ vars.FLCLASHZ_UPDATE_PUBLIC_KEY }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          go run ./tools/flclashz-core-manifest.go -dir core-dist -version "$CORE_VERSION" -engine "$ENGINE_SHA" -host "$HOST_SHA"
-      - name: Publish signed release automatically
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag="flclashz-core-$CORE_VERSION"
-          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
-            echo "::error::Tag already exists"
-            exit 1
-          else
-            status=$?
-            [[ "$status" == 2 ]]
-          fi
-          gh release create "$tag" core-dist/FlClashCore.exe core-dist/core-manifest.json --target "$ENGINE_SHA" --title "FlClashZ core $CORE_VERSION" --notes "Mihomo revision: $ENGINE_SHA; host adapter revision: $HOST_SHA; IPC revision: 1; Windows amd64." --latest
