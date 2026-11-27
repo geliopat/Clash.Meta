@@ -1,0 +1,239 @@
+name: FlClashZ automatic Windows core
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: flclashz-core-release
+  cancel-in-progress: false
+
+env:
+  GO_VERSION: '1.27.1'
+  GOWORK: 'off'
+  PATCH_BASE: '0455d0d28c4526937380505153e65a843d8612e8'
+  PATCH_TIP: '2732d34e4b32d5b5d1f8d36223d77b4813babaa7'
+  REVIEWED_FLCLASH: 'fea29264f541cba170bb8b7dda84697aa1dbcc3b'
+  HOST_SHA: ${{ vars.FLCLASHZ_AUTO_CORE_HOST_SHA }}
+
+jobs:
+  prepare:
+    if: github.repository == 'geliopat/Clash.Meta' && github.ref == 'refs/heads/FlClashZ'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    outputs:
+      build: ${{ steps.prepare.outputs.build }}
+      engine: ${{ steps.prepare.outputs.engine }}
+      host: ${{ steps.prepare.outputs.host }}
+      version: ${{ steps.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - name: Sync upstream mirrors and prepare immutable candidate
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "build=false" >> "$GITHUB_OUTPUT"
+          git config user.name "FlClashZ CI"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config core.hooksPath /dev/null
+          git fetch --no-tags https://github.com/MetaCubeX/mihomo.git refs/heads/main
+          main=$(git rev-parse FETCH_HEAD^{commit})
+          git push origin "$main:refs/heads/main"
+          git fetch --no-tags https://github.com/chen08209/Clash.Meta.git refs/heads/FlClash
+          flclash=$(git rev-parse FETCH_HEAD^{commit})
+          git push origin "$flclash:refs/heads/FlClash"
+          # New FlClash patches are not trusted or imported without review.
+          if [[ "$flclash" != "$REVIEWED_FLCLASH" ]]; then
+            echo "::error::FlClash changed. Review its new patches and update the reviewed patch series/pin before publishing."
+            exit 1
+          fi
+          report=$(python tools/check-mihomo-upstream.py)
+          printf '%s\n' "$report"
+          read -r tag base < <(printf '%s\n' "$report" | awk '/Reviewed candidate input:/ {print $5, $7}')
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$base" =~ ^[0-9a-f]{40}$ ]]
+          git fetch --no-tags https://github.com/MetaCubeX/mihomo.git "refs/tags/$tag"
+          [[ "$(git rev-parse FETCH_HEAD^{commit})" == "$base" ]]
+          git merge-base --is-ancestor "$PATCH_BASE" "$base"
+          if [[ -z "$HOST_SHA" ]]; then
+            echo "Mirrors verified. Set FLCLASHZ_AUTO_CORE_HOST_SHA after the core adapter is reviewed; no build or publication yet." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          [[ "$HOST_SHA" =~ ^[0-9a-f]{40}$ ]]
+          series=$(sha256sum tools/flclashz-core-patches.txt | cut -d' ' -f1)
+          candidate="candidate/auto-$base-$series"
+          # Replay only reviewed patches, even when the official tag is unchanged.
+          python tools/replay-flclashz-core.py --tag "$tag" --upstream-sha "$base" \
+            --branch "$candidate" --worktree "$RUNNER_TEMP/core-candidate" \
+            --old-base "$PATCH_BASE" --old-tip "$PATCH_TIP"
+          engine=$(git -C "$RUNNER_TEMP/core-candidate" rev-parse HEAD)
+          tree=$(git -C "$RUNNER_TEMP/core-candidate" rev-parse HEAD^{tree})
+          if git ls-remote --exit-code --heads origin "refs/heads/$candidate" > "$RUNNER_TEMP/existing-ref"; then
+            git fetch --no-tags origin "refs/heads/$candidate"
+            engine=$(git rev-parse FETCH_HEAD^{commit})
+            git merge-base --is-ancestor "$base" "$engine"
+            [[ "$(git rev-parse "$engine^{tree}")" == "$tree" ]]
+          else
+            status=$?
+            [[ "$status" == 2 ]]
+            git push origin "$engine:refs/heads/$candidate"
+          fi
+          # Never publish the same engine/host twice. Reserve a version above
+          # all existing core tags, including the manual release workflow.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name | startswith("flclashz-core-v")) | .tag_name' > "$RUNNER_TEMP/core-tags"
+          latest=$(gh release list --limit 100 --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')
+          if [[ "$latest" == flclashz-core-v* ]]; then
+            mkdir -p "$RUNNER_TEMP/latest-core"
+            gh release download "$latest" --pattern core-manifest.json --dir "$RUNNER_TEMP/latest-core"
+            if jq -e --arg engine "$engine" --arg host "$HOST_SHA" '.engineRevision == $engine and .hostRevision == $host' "$RUNNER_TEMP/latest-core/core-manifest.json" >/dev/null; then
+              echo "This engine and adapter are already published." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          version=$(python - "$tag" "$RUNNER_TEMP/core-tags" <<'PY'
+          import re, sys
+          from pathlib import Path
+          base = tuple(map(int, sys.argv[1][1:].split(".")))
+          n = 0
+          for line in Path(sys.argv[2]).read_text().splitlines():
+              m = re.fullmatch(r"flclashz-core-v(\d+)\.(\d+)\.(\d+)-z\.(\d+)", line)
+              if not m:
+                  continue
+              other = tuple(map(int, m.groups()[:3]))
+              if other > base:
+                  raise SystemExit("Refusing to publish a downgrade")
+              if other == base:
+                  n = max(n, int(m[4]))
+          print(f"{sys.argv[1]}-z.{n+1}")
+          PY
+          )
+          printf 'engine=%s\nhost=%s\nversion=%s\nbuild=true\n' "$engine" "$HOST_SHA" "$version" >> "$GITHUB_OUTPUT"
+          printf 'Candidate: %s\nAdapter: %s\nVersion: %s\n' "$engine" "$HOST_SHA" "$version" >> "$GITHUB_STEP_SUMMARY"
+
+  windows:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      ENGINE_SHA: ${{ needs.prepare.outputs.engine }}
+      HOST_SHA: ${{ needs.prepare.outputs.host }}
+      CORE_VERSION: ${{ needs.prepare.outputs.version }}
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: geliopat/FlClashZ
+          ref: ${{ needs.prepare.outputs.host }}
+          path: host
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.engine }}
+          path: host/core/third_party/mihomo
+          persist-credentials: false
+      - name: Verify candidate and adapter
+        shell: pwsh
+        working-directory: host
+        run: |
+          if ((git rev-parse HEAD).Trim() -cne $env:HOST_SHA) { throw 'Host revision mismatch' }
+          if ((git -C core/third_party/mihomo rev-parse HEAD).Trim() -cne $env:ENGINE_SHA) { throw 'Engine revision mismatch' }
+          $cfg = Get-Content build_config.yaml -Raw
+          if ($cfg -notmatch '(?m)^tags: with_gvisor\s*$' -or $cfg -notmatch '(?m)^go_ldflags: "-w -s"\s*$') { throw 'Review changed build flags' }
+          if ((Get-Content core/go.mod -Raw) -notmatch '(?m)^replace github.com/metacubex/mihomo => ./third_party/mihomo\s*$') { throw 'Unexpected Mihomo module replacement' }
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: |
+            host/core/go.sum
+            host/core/third_party/mihomo/go.sum
+      - name: Test adapter and native patches
+        working-directory: host/core
+        shell: pwsh
+        run: |
+          go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Host core tests failed' }
+          go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m github.com/metacubex/mihomo/adapter/provider github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/dns github.com/metacubex/mihomo/tunnel/statistic
+          if ($LASTEXITCODE -ne 0) { throw 'Native tests failed' }
+      - name: Build and verify independent executable
+        working-directory: host/core
+        shell: pwsh
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          GOAMD64: v1
+        run: |
+          $upstream = $env:CORE_VERSION.Split('-')[0]
+          $output = Join-Path $env:GITHUB_WORKSPACE 'core-dist'
+          New-Item -ItemType Directory -Force $output | Out-Null
+          $exe = Join-Path $output 'FlClashCore.exe'
+          $flags = "-w -s -X github.com/metacubex/mihomo/constant.Version=$upstream -X main.releaseVersion=$env:CORE_VERSION -X main.engineRevision=$env:ENGINE_SHA -X main.hostRevision=$env:HOST_SHA"
+          go build -mod=readonly -trimpath -tags with_gvisor "-ldflags=$flags" -o $exe ./cmd/core
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          $raw = & $exe --core-info
+          if ($LASTEXITCODE -ne 0) { throw 'Core info failed' }
+          $info = $raw | ConvertFrom-Json
+          if ($info.product -cne 'FlClashZ-core' -or $info.version -cne $env:CORE_VERSION -or $info.mihomoVersion -cne $upstream -or $info.engineRevision -cne $env:ENGINE_SHA -or $info.hostRevision -cne $env:HOST_SHA -or $info.ipcRevision -ne 1 -or $info.os -cne 'windows' -or $info.arch -cne 'amd64') { throw 'Incompatible identity' }
+          $raw | Set-Content -Encoding utf8NoBOM (Join-Path $output 'core-info.json')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: auto-core-windows-amd64
+          path: core-dist/
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, windows]
+    if: needs.prepare.outputs.build == 'true' && github.ref == 'refs/heads/FlClashZ'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      ENGINE_SHA: ${{ needs.prepare.outputs.engine }}
+      HOST_SHA: ${{ needs.prepare.outputs.host }}
+      CORE_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: auto-core-windows-amd64
+          path: core-dist
+      - name: Sign with existing FlClashZ Ed25519 key
+        env:
+          CORE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          CORE_PUBLIC_KEY: ${{ vars.FLCLASHZ_UPDATE_PUBLIC_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          go run ./tools/flclashz-core-manifest.go -dir core-dist -version "$CORE_VERSION" -engine "$ENGINE_SHA" -host "$HOST_SHA"
+      - name: Publish signed release automatically
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="flclashz-core-$CORE_VERSION"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "::error::Tag already exists"
+            exit 1
+          else
+            status=$?
+            [[ "$status" == 2 ]]
+          fi
+          gh release create "$tag" core-dist/FlClashCore.exe core-dist/core-manifest.json --target "$ENGINE_SHA" --title "FlClashZ core $CORE_VERSION" --notes "Mihomo revision: $ENGINE_SHA; host adapter revision: $HOST_SHA; IPC revision: 1; Windows amd64." --latest
