@@ -35,3 +35,13 @@ func enterDial(ctx context.Context, proxyName, address string) (context.Context,
 	}
 	return context.WithValue(ctx, dialStepsKey{}, append(slices.Clip(steps), step)), nil
 }
+
+// NamedChainDialTarget identifies the innermost explicit dialer-proxy call.
+// Internal URL tests and normal traffic do not carry this marker.
+func NamedChainDialTarget(ctx context.Context, name string) (string, bool) {
+	steps, _ := ctx.Value(dialStepsKey{}).([]dialStep)
+	if len(steps) == 0 || steps[len(steps)-1].proxyName != name {
+		return "", false
+	}
+	return steps[len(steps)-1].address, true
+}
