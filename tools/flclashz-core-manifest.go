@@ -88,11 +88,11 @@ func main() {
 
 	seed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(os.Getenv("CORE_SIGNING_KEY")))
 	if err != nil || len(seed) != ed25519.SeedSize {
-		fail(fmt.Errorf("CORE_UPDATE_SIGNING_KEY must be a base64 Ed25519 seed"))
+		fail(fmt.Errorf("UPDATE_SIGNING_KEY must be a base64 Ed25519 seed"))
 	}
 	public, err := base64.StdEncoding.DecodeString(strings.TrimSpace(os.Getenv("CORE_PUBLIC_KEY")))
 	if err != nil || len(public) != ed25519.PublicKeySize {
-		fail(fmt.Errorf("FLCLASHZ_CORE_UPDATE_PUBLIC_KEY is missing or invalid"))
+		fail(fmt.Errorf("FLCLASHZ_UPDATE_PUBLIC_KEY is missing or invalid"))
 	}
 	key := ed25519.NewKeyFromSeed(seed)
 	if !key.Public().(ed25519.PublicKey).Equal(ed25519.PublicKey(public)) {
