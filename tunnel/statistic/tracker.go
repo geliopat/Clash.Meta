@@ -134,7 +134,7 @@ func NewTCPTracker(conn C.Conn, manager *Manager, metadata *C.Metadata, rule C.R
 			DownloadTotal: atomic.NewInt64(downloadTotal),
 		},
 		pushToManager: pushToManager,
-		direct:        IsDirect(conn.Chains().Last()),
+		direct:        isDirectConnection(conn),
 	}
 
 	if pushToManager {
@@ -228,7 +228,7 @@ func NewUDPTracker(conn C.PacketConn, manager *Manager, metadata *C.Metadata, ru
 			DownloadTotal: atomic.NewInt64(downloadTotal),
 		},
 		pushToManager: pushToManager,
-		direct:        IsDirect(conn.Chains().Last()),
+		direct:        isDirectConnection(conn),
 	}
 
 	if pushToManager {

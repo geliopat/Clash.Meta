@@ -63,12 +63,15 @@ func (r *Resolver) clients() []dnsClient {
 // Policies share transports with each other and with main, and resetting one
 // twice could drop a connection a query has just opened.
 func resetClientOnce(c dnsClient, reset map[dnsClient]struct{}) {
-	for {
+	for c != nil {
 		u, ok := c.(interface{ Unwrap() dnsClient })
 		if !ok {
 			break
 		}
 		c = u.Unwrap()
+	}
+	if c == nil {
+		return
 	}
 	if reflect.TypeOf(c).Comparable() {
 		if _, done := reset[c]; done {

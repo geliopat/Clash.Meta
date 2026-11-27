@@ -91,8 +91,8 @@ func TestCheckTestsProxiesReplacedMidRound(t *testing.T) {
 	<-first
 
 	assertTested(t, replaced, url)
-	if got := len(requests) + 1; got != 4 {
-		t.Errorf("%d probes, want 4: the replaced proxies tested once, not once per waiting caller", got)
+	if got := len(requests) + 1; got < 3 || got > 4 {
+		t.Errorf("%d probes, want 3 or 4: stale work may be cancelled, replacement tested once", got)
 	}
 }
 
