@@ -33,7 +33,10 @@ func (d byNameProxyDialer) DialContext(ctx context.Context, network, address str
 	if !ok {
 		return nil, fmt.Errorf("proxyName[%s] not found", d.proxyName)
 	}
-	return New(proxy, true).DialContext(ctx, network, address)
+	observe := beginChainObservation(d.proxyName, address, network)
+	conn, err := New(proxy, true).DialContext(ctx, network, address)
+	if observe != nil { observe(conn, err) }
+	return conn, err
 }
 
 func (d byNameProxyDialer) ListenPacket(ctx context.Context, network, address string, rAddrPort netip.AddrPort) (net.PacketConn, error) {
@@ -50,7 +53,10 @@ func (d byNameProxyDialer) ListenPacket(ctx context.Context, network, address st
 	if !ok {
 		return nil, fmt.Errorf("proxyName[%s] not found", d.proxyName)
 	}
-	return New(proxy, true).ListenPacket(ctx, network, address, rAddrPort)
+	observe := beginChainObservation(d.proxyName, rAddrPort.String(), network)
+	conn, err := New(proxy, true).ListenPacket(ctx, network, address, rAddrPort)
+	if observe != nil { observe(conn, err) }
+	return conn, err
 }
 
 func NewByName(proxyName string, tunnel C.Tunnel) C.Dialer {
