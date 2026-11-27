@@ -1,5 +1,11 @@
 name: FlClashZ automatic Windows core
 on:
+  push:
+    branches: [FlClashZ]
+    paths:
+      - '.github/workflows/flclashz-core-auto.yml'
+      - 'tools/replay-flclashz-core.py'
+      - 'tools/flclashz-core-patches.txt'
   schedule:
     - cron: '23 4 * * *'
   workflow_dispatch:
@@ -16,7 +22,7 @@ env:
   PATCH_BASE: '0455d0d28c4526937380505153e65a843d8612e8'
   PATCH_TIP: '2732d34e4b32d5b5d1f8d36223d77b4813babaa7'
   REVIEWED_FLCLASH: 'fea29264f541cba170bb8b7dda84697aa1dbcc3b'
-  HOST_SHA: ${{ vars.FLCLASHZ_AUTO_CORE_HOST_SHA }}
+  HOST_SHA: ${{ vars.FLCLASHZ_AUTO_CORE_HOST_SHA || (github.event_name == 'push' && 'd3899829a60962c0f1fe9d8d59017529b03b984a') || '' }}
 
 jobs:
   prepare:
@@ -77,7 +83,12 @@ jobs:
             --old-base "$PATCH_BASE" --old-tip "$PATCH_TIP"
           engine=$(git -C "$RUNNER_TEMP/core-candidate" rev-parse HEAD)
           tree=$(git -C "$RUNNER_TEMP/core-candidate" rev-parse HEAD^{tree})
-          if git ls-remote --exit-code --heads origin "refs/heads/$candidate" > "$RUNNER_TEMP/existing-ref"; then
+          if [[ "$base" == "$PATCH_BASE" ]]; then
+            # Replaying the identical upstream must reproduce the reviewed
+            # source tree; the one documentation-only commit is not a patch.
+            git diff --exit-code "$PATCH_TIP" "$engine" -- . ':!docs/flclashz-patch-stack.md'
+            engine="$PATCH_TIP"
+          elif git ls-remote --exit-code --heads origin "refs/heads/$candidate" > "$RUNNER_TEMP/existing-ref"; then
             git fetch --no-tags origin "refs/heads/$candidate"
             engine=$(git rev-parse FETCH_HEAD^{commit})
             git merge-base --is-ancestor "$base" "$engine"
@@ -90,11 +101,23 @@ jobs:
           # Never publish the same engine/host twice. Reserve a version above
           # all existing core tags, including the manual release workflow.
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name | startswith("flclashz-core-v")) | .tag_name' > "$RUNNER_TEMP/core-tags"
-          latest=$(gh release list --limit 100 --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')
+          # /releases/latest returns 404 on a repository without releases.
+          latest_response=$(gh api --include "repos/$GITHUB_REPOSITORY/releases/latest" 2>&1) || {
+            if grep -Eq '^HTTP/[0-9.]+ 404( |$)' <<< "$latest_response"; then
+              latest_response=''
+            else
+              echo "::error::Unable to query latest release"
+              exit 1
+            fi
+          }
+          latest=''
+          if [[ -n "$latest_response" ]]; then
+            latest=$(printf '%s\n' "$latest_response" | sed '1,/^\r\{0,1\}$/d' | jq -er '.tag_name')
+          fi
           if [[ "$latest" == flclashz-core-v* ]]; then
             mkdir -p "$RUNNER_TEMP/latest-core"
             gh release download "$latest" --pattern core-manifest.json --dir "$RUNNER_TEMP/latest-core"
-            if jq -e --arg engine "$engine" --arg host "$HOST_SHA" '.engineRevision == $engine and .hostRevision == $host' "$RUNNER_TEMP/latest-core/core-manifest.json" >/dev/null; then
+            if [[ "$GITHUB_EVENT_NAME" != push ]] && jq -e --arg engine "$engine" --arg host "$HOST_SHA" '.engineRevision == $engine and .hostRevision == $host' "$RUNNER_TEMP/latest-core/core-manifest.json" >/dev/null; then
               echo "This engine and adapter are already published." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
@@ -186,6 +209,6 @@ jobs:
           $raw | Set-Content -Encoding utf8NoBOM (Join-Path $output 'core-info.json')
       - uses: actions/upload-artifact@v4
         with:
-          name: core-release-request
+          name: ${{ github.event_name == 'push' && 'auto-core-validation' || 'core-release-request' }}
           path: core-dist/
           if-no-files-found: error
