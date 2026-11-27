@@ -199,7 +199,7 @@ func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.In
 
 		// Publish the same result now visible in the URL-specific history.
 		if UrlTestHook != nil {
-			UrlTestHook(url, p.Name(), record.Delay, ctx.Err() != nil)
+			UrlTestHook(p, url, record, ctx.Err() != nil)
 		}
 	}()
 
