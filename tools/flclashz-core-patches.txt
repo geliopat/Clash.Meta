@@ -16,3 +16,10 @@ de310fcb54f5728d13fb72e9236d7fcb8086d2f5 # perf(tunnel): add synchronized proxy 
 d303eb00bcf48c15b9bd96177504c0326744dda0 # fix(urltest): bound cached unmeasured picks to one second
 933e2283611fb6aa1e95c1192c9099e80da50b65 # fix(delay): include proxy identity and history timestamp in native event
 2732d34e4b32d5b5d1f8d36223d77b4813babaa7 # fix(core): preserve actual outbound type and forward transport resets
+
+# Consolidated stage-two candidate patches; promote only after validation.
+39186835b7757cce1f457d7a64a04875424e1905 # connection history and events
+299063003380caeb30a4e541c4148532774ca002 # DNS cache generations and diagnostic stages
+94428b5a97a278c90ad0cbd5c4d5cd954c3e0232 # XHTTP lifecycle fixes
+e4ab7542e106fa44e8f6ef8d009e460a54e1d51b # dialer identity and chain diagnostics
+53d2f4fc1cb56aaeba947a1a557eeafd48050737 # chain health and adaptive balancing

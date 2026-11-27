@@ -20,9 +20,9 @@ env:
   GO_VERSION: '1.27.1'
   GOWORK: 'off'
   PATCH_BASE: '0455d0d28c4526937380505153e65a843d8612e8'
-  PATCH_TIP: '2732d34e4b32d5b5d1f8d36223d77b4813babaa7'
+  PATCH_TIP: '53d2f4fc1cb56aaeba947a1a557eeafd48050737'
   REVIEWED_FLCLASH: 'fea29264f541cba170bb8b7dda84697aa1dbcc3b'
-  HOST_SHA: ${{ vars.FLCLASHZ_AUTO_CORE_HOST_SHA || (github.event_name == 'push' && 'd3899829a60962c0f1fe9d8d59017529b03b984a') || '' }}
+  HOST_SHA: ${{ vars.FLCLASHZ_AUTO_CORE_HOST_SHA || 'd3899829a60962c0f1fe9d8d59017529b03b984a' }}
 
 jobs:
   prepare:
@@ -31,6 +31,7 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: write
+      actions: read
     outputs:
       build: ${{ steps.prepare.outputs.build }}
       engine: ${{ steps.prepare.outputs.engine }}
@@ -49,6 +50,12 @@ jobs:
         run: |
           set -euo pipefail
           echo "build=false" >> "$GITHUB_OUTPUT"
+          # Initial stage-two promotion is bound to a successful immutable
+          # verification run, including replay, Windows build and race tests.
+          validation=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46077612549")
+          jq -e 'select(.head_sha == "5da6ffcdcd8b86882018752701f13fe4d0db5018" and .head_branch == "candidate/stage2-release" and .head_repository.full_name == "geliopat/Clash.Meta" and .conclusion == "success") | .id == 46077612549' <<< "$validation" >/dev/null
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46077612549/jobs?per_page=100")
+          jq -e '[.jobs[] | select(.conclusion == "success") | .name] | sort == ["race","replay","windows"]' <<< "$jobs" >/dev/null
           git config user.name "FlClashZ CI"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config core.hooksPath /dev/null
@@ -117,7 +124,7 @@ jobs:
           if [[ "$latest" == flclashz-core-v* ]]; then
             mkdir -p "$RUNNER_TEMP/latest-core"
             gh release download "$latest" --pattern core-manifest.json --dir "$RUNNER_TEMP/latest-core"
-            if [[ "$GITHUB_EVENT_NAME" != push ]] && jq -e --arg engine "$engine" --arg host "$HOST_SHA" '.engineRevision == $engine and .hostRevision == $host' "$RUNNER_TEMP/latest-core/core-manifest.json" >/dev/null; then
+            if jq -e --arg engine "$engine" --arg host "$HOST_SHA" '.engineRevision == $engine and .hostRevision == $host' "$RUNNER_TEMP/latest-core/core-manifest.json" >/dev/null; then
               echo "This engine and adapter are already published." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
@@ -185,7 +192,7 @@ jobs:
         run: |
           go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m ./...
           if ($LASTEXITCODE -ne 0) { throw 'Host core tests failed' }
-          go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m github.com/metacubex/mihomo/adapter/provider github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/dns github.com/metacubex/mihomo/tunnel/statistic
+          go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m github.com/metacubex/mihomo/adapter/provider github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/dns github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp
           if ($LASTEXITCODE -ne 0) { throw 'Native tests failed' }
       - name: Build and verify independent executable
         working-directory: host/core
@@ -209,6 +216,33 @@ jobs:
           $raw | Set-Content -Encoding utf8NoBOM (Join-Path $output 'core-info.json')
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: ${{ github.event_name == 'push' && 'auto-core-validation' || 'core-release-request' }}
+          name: core-release-request
           path: core-dist/
           if-no-files-found: error
+
+  race:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: geliopat/FlClashZ
+          ref: ${{ needs.prepare.outputs.host }}
+          path: host
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.engine }}
+          path: host/core/third_party/mihomo
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: host/core/go.sum
+      - name: Verify targeted race regressions
+        working-directory: host/core
+        run: go test -mod=readonly -race -count=1 -tags with_gvisor -timeout 10m -run '^(TestClosedFlow|TestExpiredBusyTransport|TestChainDiagnostics|TestChainHealth|TestXHTTPDial|TestXHTTPConn|TestAdaptiveDelayScore|TestNetworkGeneration|TestDNSStages)' github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/dns

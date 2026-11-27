@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+	"sync"
 
 	"github.com/metacubex/mihomo/common/callback"
 	N "github.com/metacubex/mihomo/common/net"
@@ -17,6 +18,8 @@ type FallbackOption struct{}
 
 type Fallback struct {
 	*GroupBase
+	chainHealth chainHealthState
+	selectionMu sync.Mutex
 	disableUDP     bool
 	testUrl        string
 	selected       string
@@ -30,7 +33,13 @@ func (f *Fallback) Now() string {
 
 // DialContext implements C.ProxyAdapter
 func (f *Fallback) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {
-	proxy := f.findAliveProxy(true)
+	if pinned, probe := chainProbeMember(f, ctx, metadata); probe {
+		if pinned == nil { return nil, errors.New("chain probe member unavailable") }
+		c, err := pinned.DialContext(ctx, metadata)
+		if err == nil { c.AppendToChains(f) }
+		return c, err
+	}
+	proxy := chooseChainMember(f, ctx, metadata, f.findAliveProxy(true))
 	c, err := proxy.DialContext(ctx, metadata)
 	if err == nil {
 		c.AppendToChains(f)
@@ -89,7 +98,7 @@ func (f *Fallback) MarshalJSON() ([]byte, error) {
 		"all":            all,
 		"testUrl":        f.testUrl,
 		"expectedStatus": f.expectedStatus,
-		"fixed":          f.selected,
+		"fixed":          f.chainFixed(),
 		"hidden":         f.Hidden(),
 		"icon":           f.Icon(),
 		"emptyFallback":  f.EmptyFallback().Name(),
@@ -103,6 +112,8 @@ func (f *Fallback) Unwrap(metadata *C.Metadata, touch bool) C.Proxy {
 }
 
 func (f *Fallback) findAliveProxy(touch bool) C.Proxy {
+	f.selectionMu.Lock()
+	defer f.selectionMu.Unlock()
 	proxies := f.GetProxies(touch)
 	for _, proxy := range proxies {
 		if len(f.selected) == 0 {
@@ -136,7 +147,7 @@ func (f *Fallback) Set(name string) error {
 		return errors.New("proxy not exist")
 	}
 
-	f.selected = name
+	f.ForceSet(name)
 	if !p.AliveForTestUrl(f.testUrl) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*time.Duration(5000))
 		defer cancel()
@@ -148,6 +159,8 @@ func (f *Fallback) Set(name string) error {
 }
 
 func (f *Fallback) ForceSet(name string) {
+	f.selectionMu.Lock()
+	defer f.selectionMu.Unlock()
 	f.selected = name
 }
 
