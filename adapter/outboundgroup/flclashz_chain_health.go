@@ -76,7 +76,7 @@ func (d scopedChainProbeDialer) ListenPacket(context.Context,string,string,netip
 
 type chainProbeKey struct{}
 type chainProbePin struct {
-	group *LoadBalance
+	group chainHealthGroup
 	target string
 	member C.Proxy
 	used atomic.Bool
@@ -107,8 +107,16 @@ func chainEndpoint(raw string) string {
 
 // SetChainHealthEnabled is opt-in and resets all evidence. No subscriptions
 // or existing strategy defaults are changed.
-func (lb *LoadBalance) SetChainHealthEnabled(enabled bool) {
-	h:=&lb.chainHealth
+type chainHealthGroup interface {
+	Name() string
+	GetProxies(bool) []C.Proxy
+	chainState() *chainHealthState
+	chainTestURL() string
+	chainAutomatic() bool
+}
+
+func setChainHealthEnabled(group chainHealthGroup, enabled bool) {
+	h:=group.chainState()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.epoch++
@@ -116,7 +124,7 @@ func (lb *LoadBalance) SetChainHealthEnabled(enabled bool) {
 	h.targets=nil
 }
 
-func (lb *LoadBalance) chainProbeMember(ctx context.Context,m *C.Metadata) (C.Proxy,bool) {
+func chainProbeMember(lb chainHealthGroup, ctx context.Context,m *C.Metadata) (C.Proxy,bool) {
 	pin,_:=ctx.Value(chainProbeKey{}).(*chainProbePin)
 	if pin==nil || pin.group!=lb || m==nil || m.Type!=C.INNER ||
 		m.NetWork!=C.TCP || chainEndpoint(m.RemoteAddress())!=pin.target {
@@ -172,7 +180,7 @@ func (h *chainHealthState) publish(epoch uint64,target string,good,bad []C.Proxy
 // through owner (the downstream proxy) with a scoped pin on this group's
 // front hop. It does not call URLTest or change selector state. Pooled
 // transports that never consult the pin yield inconclusive results.
-func (lb *LoadBalance) ProbeChain(ctx context.Context, owner C.Proxy, newProbeOwner ChainProbeOwnerFactory, rawURL string, expected uint16) ([]ChainProbeResult,error) {
+func probeChain(lb chainHealthGroup, ctx context.Context, owner C.Proxy, newProbeOwner ChainProbeOwnerFactory, rawURL string, expected uint16) ([]ChainProbeResult,error) {
 	u,err:=url.Parse(rawURL)
 	if err!=nil || u.Scheme!="https" || u.Hostname()=="" || u.User!=nil || u.Fragment!="" || expected<200 || expected>599 {
 		return nil,errors.New("chain probe requires HTTPS URL and explicit HTTP status")
@@ -182,7 +190,7 @@ func (lb *LoadBalance) ProbeChain(ctx context.Context, owner C.Proxy, newProbeOw
 	}
 	target:=chainEndpoint(owner.Addr())
 	if target=="" { return nil,errors.New("owner server endpoint is invalid") }
-	h:=&lb.chainHealth
+	h:=lb.chainState()
 	h.mu.Lock()
 	if !h.enabled || h.probing { h.mu.Unlock(); return nil,errors.New("chain health disabled or probe already running") }
 	h.probing=true
@@ -194,7 +202,7 @@ func (lb *LoadBalance) ProbeChain(ctx context.Context, owner C.Proxy, newProbeOw
 	var owned []C.Proxy
 	for _,member:=range lb.GetProxies(false) {
 		if len(results)>=8 || ctx.Err()!=nil { break }
-		if !chainEligible(member) || sameChainMember(member,owner) || !member.AliveForTestUrl(lb.testUrl) { continue }
+		if !chainEligible(member) || sameChainMember(member,owner) || !member.AliveForTestUrl(lb.chainTestURL()) { continue }
 		// A separate owner instance per member avoids seeding the live owner's
 		// XHTTP/mux pool with a transport pinned for diagnostics. The caller
 		// must create a fresh, independently owned adapter from the same config.
@@ -254,4 +262,17 @@ func probeChainHTTPS(ctx context.Context,owner C.Proxy,u *url.URL,expected uint1
 	defer resp.Body.Close()
 	if uint16(resp.StatusCode)!=expected{return fmt.Errorf("chain probe HTTP status %d",resp.StatusCode)}
 	return nil
+}
+
+// chooseChainMember changes only a fresh named TCP dial in an automatic group.
+func chooseChainMember(group chainHealthGroup, ctx context.Context, metadata *C.Metadata, normal C.Proxy) C.Proxy {
+	if metadata == nil || metadata.NetWork != C.TCP || metadata.Type != C.INNER || !group.chainAutomatic() {
+		return normal
+	}
+	target, ok := proxydialer.NamedChainDialTarget(ctx, group.Name())
+	if !ok { return normal }
+	endpoint := chainEndpoint(target)
+	if endpoint == "" || endpoint != chainEndpoint(metadata.RemoteAddress()) { return normal }
+	return group.chainState().choose(endpoint, normal, group.GetProxies(false), time.Now(),
+		func(p C.Proxy) bool { return p.AliveForTestUrl(group.chainTestURL()) })
 }
