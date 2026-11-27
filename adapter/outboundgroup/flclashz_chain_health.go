@@ -14,6 +14,7 @@ import (
 
 	"github.com/metacubex/http"
 	"github.com/metacubex/mihomo/component/ca"
+	"github.com/metacubex/mihomo/component/proxydialer"
 	C "github.com/metacubex/mihomo/constant"
 )
 
@@ -46,6 +47,7 @@ type chainProbePin struct {
 	target string
 	member C.Proxy
 	used atomic.Bool
+	ambiguous atomic.Bool
 }
 
 func sameChainMember(a,b C.Proxy) bool {
@@ -89,7 +91,11 @@ func (lb *LoadBalance) chainProbeMember(ctx context.Context,m *C.Metadata) (C.Pr
 	}
 	// Only a currently configured concrete member can be pinned. A second
 	// matching dial is not replayed; lack of a clean proof is inconclusive.
+	if target, ok := proxydialer.NamedChainDialTarget(ctx, lb.Name()); !ok || chainEndpoint(target) != pin.target {
+		return nil, false
+	}
 	if !chainEligible(pin.member) || !chainContains(lb.GetProxies(false),pin.member) || !pin.used.CompareAndSwap(false,true) {
+		pin.ambiguous.Store(true)
 		return nil,true
 	}
 	return pin.member,true
@@ -133,12 +139,12 @@ func (h *chainHealthState) publish(epoch uint64,target string,good,bad []C.Proxy
 // through owner (the downstream proxy) with a scoped pin on this group's
 // front hop. It does not call URLTest or change selector state. Pooled
 // transports that never consult the pin yield inconclusive results.
-func (lb *LoadBalance) ProbeChain(ctx context.Context, owner C.Proxy, rawURL string, expected uint16) ([]ChainProbeResult,error) {
+func (lb *LoadBalance) ProbeChain(ctx context.Context, owner C.Proxy, newProbeOwner func() (C.Proxy,error), rawURL string, expected uint16) ([]ChainProbeResult,error) {
 	u,err:=url.Parse(rawURL)
 	if err!=nil || u.Scheme!="https" || u.Hostname()=="" || u.User!=nil || u.Fragment!="" || expected<200 || expected>599 {
 		return nil,errors.New("chain probe requires HTTPS URL and explicit HTTP status")
 	}
-	if !chainEligible(owner) || owner.ProxyInfo().DialerProxy!=lb.Name() {
+	if newProbeOwner == nil || !chainEligible(owner) || owner.ProxyInfo().DialerProxy!=lb.Name() {
 		return nil,errors.New("owner must be a concrete proxy using this dialer-proxy group")
 	}
 	target:=chainEndpoint(owner.Addr())
@@ -152,15 +158,30 @@ func (lb *LoadBalance) ProbeChain(ctx context.Context, owner C.Proxy, rawURL str
 	defer func(){h.mu.Lock();h.probing=false;h.mu.Unlock()}()
 	var results []ChainProbeResult
 	var good,bad []C.Proxy
+	var owned []C.Proxy
 	for _,member:=range lb.GetProxies(false) {
 		if len(results)>=8 || ctx.Err()!=nil { break }
 		if !chainEligible(member) || sameChainMember(member,owner) || !member.AliveForTestUrl(lb.testUrl) { continue }
+		// A separate owner instance per member avoids seeding the live owner's
+		// XHTTP/mux pool with a transport pinned for diagnostics. The caller
+		// must create a fresh, independently owned adapter from the same config.
+		probeOwner, err := newProbeOwner()
+		if err != nil { return results, err }
+		if probeOwner == nil || sameChainMember(probeOwner,owner) || chainContains(owned,probeOwner) {
+			return results,errors.New("probe factory must return a new isolated owner")
+		}
+		owned = append(owned,probeOwner)
+		if probeOwner.Type()!=owner.Type() || chainEndpoint(probeOwner.Addr())!=target || probeOwner.ProxyInfo().DialerProxy!=lb.Name() {
+			_ = probeOwner.Close()
+			return results,errors.New("isolated probe owner does not match live owner")
+		}
 		pin:=&chainProbePin{group:lb,target:target,member:member}
 		probeCtx,cancel:=context.WithTimeout(context.WithValue(ctx,chainProbeKey{},pin),5*time.Second)
 		start:=time.Now()
-		probeErr:=probeChainHTTPS(probeCtx,owner,u,expected)
+		probeErr:=probeChainHTTPS(probeCtx,probeOwner,u,expected)
 		cancel()
-		result:=ChainProbeResult{Member:member.Name(),Verified:pin.used.Load(),Delay:time.Since(start)}
+		_ = probeOwner.Close()
+		result:=ChainProbeResult{Member:member.Name(),Verified:pin.used.Load() && !pin.ambiguous.Load(),Delay:time.Since(start)}
 		if probeErr!=nil { result.Error=probeErr.Error() }
 		result.Healthy=result.Verified && probeErr==nil
 		results=append(results,result)
