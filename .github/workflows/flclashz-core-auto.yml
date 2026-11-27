@@ -6,6 +6,10 @@ on:
       - '.github/workflows/flclashz-core-auto.yml'
       - 'tools/replay-flclashz-core.py'
       - 'tools/flclashz-core-patches.txt'
+  workflow_run:
+    workflows: [Validate consolidated stage-two core]
+    types: [completed]
+    branches: [candidate/stage2-release]
   schedule:
     - cron: '23 4 * * *'
   workflow_dispatch:
@@ -26,7 +30,7 @@ env:
 
 jobs:
   prepare:
-    if: github.repository == 'geliopat/Clash.Meta' && github.ref == 'refs/heads/FlClashZ'
+    if: github.repository == 'geliopat/Clash.Meta' && github.ref == 'refs/heads/FlClashZ' && (github.event_name != 'workflow_run' || github.event.workflow_run.id == 46077612549)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -53,6 +57,10 @@ jobs:
           # Initial stage-two promotion is bound to a successful immutable
           # verification run, including replay, Windows build and race tests.
           validation=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46077612549")
+          if [[ "$(jq -r .status <<< "$validation")" != completed ]]; then
+            echo "Consolidated candidate verification is not yet complete; no publication request." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           jq -e 'select(.head_sha == "5da6ffcdcd8b86882018752701f13fe4d0db5018" and .head_branch == "candidate/stage2-release" and .head_repository.full_name == "geliopat/Clash.Meta" and .conclusion == "success") | .id == 46077612549' <<< "$validation" >/dev/null
           jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46077612549/jobs?per_page=100")
           jq -e '[.jobs[] | select(.conclusion == "success") | .name] | sort == ["race","replay","windows"]' <<< "$jobs" >/dev/null
