@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"net/netip"
 	"reflect"
 	"strings"
 	"sync"
@@ -39,6 +40,35 @@ type ChainProbeResult struct {
 	Healthy bool // verified HTTPS response with the expected status
 	Delay time.Duration
 	Error string
+}
+
+// ChainProbeOwnerFactory constructs a disposable owner from the identical
+// proxy config. Its DialerForAPI must be bind(original named dialer).
+// The binder carries the proof through transports with their own contexts.
+type ChainProbeOwnerFactory func(bind func(C.Dialer) C.Dialer) (C.Proxy, error)
+
+type scopedChainProbeDialer struct {
+	base C.Dialer
+	pin *chainProbePin
+	lifetime context.Context
+}
+
+func (d scopedChainProbeDialer) DialContext(ctx context.Context, network, address string) (net.Conn,error) {
+	if d.base == nil || (network!="tcp" && network!="tcp4" && network!="tcp6") ||
+		chainEndpoint(address)!=d.pin.target {
+		d.pin.ambiguous.Store(true)
+		return nil,errors.New("unsupported chain probe transport or endpoint")
+	}
+	if err:=d.lifetime.Err();err!=nil { return nil,err }
+	ctx,cancel:=context.WithCancel(context.WithValue(ctx,chainProbeKey{},d.pin))
+	stop:=context.AfterFunc(d.lifetime,cancel)
+	defer func(){stop();cancel()}()
+	return d.base.DialContext(ctx,network,address)
+}
+
+func (d scopedChainProbeDialer) ListenPacket(context.Context,string,string,netip.AddrPort)(net.PacketConn,error) {
+	d.pin.ambiguous.Store(true)
+	return nil,errors.New("UDP chain probe is not supported")
 }
 
 type chainProbeKey struct{}
@@ -139,7 +169,7 @@ func (h *chainHealthState) publish(epoch uint64,target string,good,bad []C.Proxy
 // through owner (the downstream proxy) with a scoped pin on this group's
 // front hop. It does not call URLTest or change selector state. Pooled
 // transports that never consult the pin yield inconclusive results.
-func (lb *LoadBalance) ProbeChain(ctx context.Context, owner C.Proxy, newProbeOwner func() (C.Proxy,error), rawURL string, expected uint16) ([]ChainProbeResult,error) {
+func (lb *LoadBalance) ProbeChain(ctx context.Context, owner C.Proxy, newProbeOwner ChainProbeOwnerFactory, rawURL string, expected uint16) ([]ChainProbeResult,error) {
 	u,err:=url.Parse(rawURL)
 	if err!=nil || u.Scheme!="https" || u.Hostname()=="" || u.User!=nil || u.Fragment!="" || expected<200 || expected>599 {
 		return nil,errors.New("chain probe requires HTTPS URL and explicit HTTP status")
@@ -165,18 +195,22 @@ func (lb *LoadBalance) ProbeChain(ctx context.Context, owner C.Proxy, newProbeOw
 		// A separate owner instance per member avoids seeding the live owner's
 		// XHTTP/mux pool with a transport pinned for diagnostics. The caller
 		// must create a fresh, independently owned adapter from the same config.
-		probeOwner, err := newProbeOwner()
-		if err != nil { return results, err }
+		pin:=&chainProbePin{group:lb,target:target,member:member}
+		probeCtx,cancel:=context.WithTimeout(context.WithValue(ctx,chainProbeKey{},pin),5*time.Second)
+		probeOwner, err := newProbeOwner(func(base C.Dialer) C.Dialer {
+			return scopedChainProbeDialer{base:base,pin:pin,lifetime:probeCtx}
+		})
+		if err != nil { cancel(); return results, err }
 		if probeOwner == nil || sameChainMember(probeOwner,owner) || chainContains(owned,probeOwner) {
+			cancel()
 			return results,errors.New("probe factory must return a new isolated owner")
 		}
 		owned = append(owned,probeOwner)
 		if probeOwner.Type()!=owner.Type() || chainEndpoint(probeOwner.Addr())!=target || probeOwner.ProxyInfo().DialerProxy!=lb.Name() {
+			cancel()
 			_ = probeOwner.Close()
 			return results,errors.New("isolated probe owner does not match live owner")
 		}
-		pin:=&chainProbePin{group:lb,target:target,member:member}
-		probeCtx,cancel:=context.WithTimeout(context.WithValue(ctx,chainProbeKey{},pin),5*time.Second)
 		start:=time.Now()
 		probeErr:=probeChainHTTPS(probeCtx,probeOwner,u,expected)
 		cancel()
