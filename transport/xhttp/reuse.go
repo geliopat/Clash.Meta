@@ -11,6 +11,7 @@ import (
 )
 
 type reuseEntry struct {
+	manager *ReuseManager
 	transport http.RoundTripper
 
 	openUsage     atomic.Int32
@@ -116,6 +117,8 @@ func (m *ReuseManager) cleanupLocked(now time.Time) {
 		}
 		kept = append(kept, entry)
 	}
+	// Drop references in the unused tail of the backing array.
+	for i := len(kept); i < len(m.entries); i++ { m.entries[i] = nil }
 	m.entries = kept
 }
 
@@ -123,6 +126,10 @@ func (entry *reuseEntry) release() {
 	if entry == nil {
 		return
 	}
+	// Admission and final lease release must be serialized: otherwise a
+	// new lease can arrive just as the old lease closes the transport.
+	entry.manager.mu.Lock()
+	defer entry.manager.mu.Unlock()
 	remaining := entry.openUsage.Add(-1)
 	if remaining < 0 {
 		entry.openUsage.Store(0)
@@ -175,7 +182,7 @@ func (m *ReuseManager) shouldCreateLocked() bool {
 }
 
 func (m *ReuseManager) newEntryLocked(transport http.RoundTripper, now time.Time) *reuseEntry {
-	entry := &reuseEntry{transport: transport}
+	entry := &reuseEntry{manager: m, transport: transport}
 
 	if m.hMaxRequestTimes.Max > 0 {
 		entry.leftRequests.Store(int32(m.hMaxRequestTimes.Rand()))
@@ -194,10 +201,9 @@ func (m *ReuseManager) newEntryLocked(transport http.RoundTripper, now time.Time
 }
 
 func (m *ReuseManager) GetTransport() http.RoundTripper {
-	now := time.Now()
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := time.Now()
 
 	m.cleanupLocked(now)
 
