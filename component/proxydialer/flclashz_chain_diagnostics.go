@@ -67,7 +67,10 @@ func beginChainObservation(group, target, network string) func(any, error) {
 			Network: chainLabel(network), Started: start, Duration: time.Since(start), DialSucceeded: err == nil}
 		if c, ok := conn.(C.Connection); ok && err == nil {
 			chain := c.Chains()
-			for _, label := range chain[:min(len(chain),16)] {
+			if len(chain) > 16 {
+				chain = chain[:16]
+			}
+			for _, label := range chain {
 				item.Chains = append(item.Chains, chainLabel(label))
 			}
 		}
