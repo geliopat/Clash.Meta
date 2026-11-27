@@ -45,12 +45,12 @@ func TestChainHealthScopeAndExpiry(t *testing.T) {
 	direct:=&chainTestProxy{name:"DIRECT",kind:C.Direct}
 	now:=time.Now()
 	h:=chainHealthState{enabled:true,epoch:1}
-	target:="server.example:443"
+	target:=chainHealthKey{endpoint:"server.example:443",owner:1}
 	members:=[]C.Proxy{a,b,direct}
 	alive:=func(C.Proxy)bool{return true}
 	h.publish(1,target,[]C.Proxy{b,direct},[]C.Proxy{a},now)
 	if h.choose(target,a,members,now,alive)!=b { t.Fatal("known-good alternative not selected") }
-	if h.choose("other.example:443",a,members,now,alive)!=a { t.Fatal("evidence leaked into other target") }
+	if h.choose(chainHealthKey{endpoint:"other.example:443",owner:1},a,members,now,alive)!=a { t.Fatal("evidence leaked into other target") }
 	if h.choose(target,a,[]C.Proxy{a,sameName,direct},now,alive)!=a { t.Fatal("stale member or DIRECT selected") }
 	if h.choose(target,a,members,now.Add(2*time.Minute),alive)!=a { t.Fatal("expired evidence applied") }
 	h.publish(1,target,nil,[]C.Proxy{a,b},now)
@@ -101,7 +101,7 @@ func TestChainHealthIsolatedHTTPSProbeAndScopedSwitch(t *testing.T) {
 	}
 	ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
 	defer cancel()
-	got,err:=lb.ProbeChain(ctx,owner,factory,server.URL,204)
+	got,err:=lb.ProbeChain(ctx,owner,named,factory,server.URL,204)
 	if err!=nil {t.Fatal(err)}
 	if len(got)!=2 || !got[0].Verified || got[0].Healthy || !got[1].Verified || !got[1].Healthy {
 		t.Fatalf("unexpected probe evidence: %+v",got)
@@ -115,6 +115,8 @@ func TestChainHealthIsolatedHTTPSProbeAndScopedSwitch(t *testing.T) {
 	_ = m.SetRemoteAddress(target)
 	if _,err:=lb.DialContext(ctx,m);!errors.Is(err,C.ErrNotSupport){t.Fatal("normal traffic switched without named-dial marker")}
 	if _,err:=named.DialContext(ctx,"tcp","other.example:443");!errors.Is(err,C.ErrNotSupport){t.Fatal("another target switched")}
+	otherOwner:=proxydialer.NewByName("Front",tunnel)
+	if _,err:=otherOwner.DialContext(ctx,"tcp",target);!errors.Is(err,C.ErrNotSupport){t.Fatal("same endpoint leaked evidence to another owner")}
 	lb.SetChainHealthEnabled(false)
 	if _,err:=named.DialContext(ctx,"tcp",target);!errors.Is(err,C.ErrNotSupport){t.Fatal("disabled health changed routing")}
 }
@@ -145,9 +147,10 @@ func TestChainHealthAutomaticGroupsRespectManualSelection(t *testing.T) {
 			// its original delay-selection implementation.
 			g.SetChainHealthEnabled(true)
 			h:=g.chainState()
-			h.publish(h.epoch,target,[]C.Proxy{good},[]C.Proxy{bad},time.Now())
 			tunnel:=&chainTestTunnel{proxies:map[string]C.Proxy{"Front":adapter.NewProxy(g)}}
 			named:=proxydialer.NewByName("Front",tunnel)
+			id,_:=proxydialer.NamedDialerIdentity(named,"Front")
+			h.publish(h.epoch,chainHealthKey{endpoint:target,owner:id},[]C.Proxy{good},[]C.Proxy{bad},time.Now())
 			g.ForceSet("bad")
 			if _,err:=named.DialContext(context.Background(),"tcp",target);!errors.Is(err,C.ErrNotSupport){
 				t.Fatalf("manual selection overridden: %v",err)
@@ -169,7 +172,7 @@ func TestChainHealthSchedulerStopsOnDisable(t *testing.T) {
 	done:=make(chan error,1)
 	go func(){
 		// Invalid probe input gives a deterministic report without networking.
-		done<-lb.RunChainHealth(ctx,nil,nil,"",204,10*time.Second,func([]ChainProbeResult,error){
+		done<-lb.RunChainHealth(ctx,nil,nil,nil,"",204,10*time.Second,func([]ChainProbeResult,error){
 			lb.SetChainHealthEnabled(false)
 		})
 	}()
