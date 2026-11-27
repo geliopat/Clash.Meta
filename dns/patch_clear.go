@@ -31,9 +31,7 @@ func ClearAll() {
 			continue
 		}
 		visited[r] = struct{}{}
-		if r.cache != nil {
-			r.cache.Clear()
-		}
+		r.clearNetworkCache()
 		for _, c := range r.clients() {
 			resetClientOnce(c, reset)
 		}
