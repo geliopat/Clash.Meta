@@ -83,15 +83,7 @@ func boundedFlowLabel(s string) string {
 	return strings.Clone(s)
 }
 
-func (h *closedFlowBuffer) record(info *TrackerInfo) {
-	if info == nil {
-		return
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if len(h.ring) == 0 {
-		return
-	}
+func snapshotClosedFlow(info *TrackerInfo) ClosedFlow {
 	n := len(info.Chain)
 	if n > maxClosedFlowHops {
 		n = maxClosedFlowHops
@@ -100,7 +92,7 @@ func (h *closedFlowBuffer) record(info *TrackerInfo) {
 	for i := range chains {
 		chains[i] = boundedFlowLabel(info.Chain[i])
 	}
-	h.ring[h.next] = ClosedFlow{
+	return ClosedFlow{
 		ID: info.UUID.String(),
 		Start: info.Start,
 		RemovedAt: time.Now(),
@@ -109,6 +101,13 @@ func (h *closedFlowBuffer) record(info *TrackerInfo) {
 		Chains: chains,
 		Rule: boundedFlowLabel(info.Rule),
 	}
+}
+
+func (h *closedFlowBuffer) record(event ClosedFlow) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.ring) == 0 { return }
+	h.ring[h.next] = event
 	h.next = (h.next + 1) % len(h.ring)
 	if h.count < len(h.ring) {
 		h.count++
