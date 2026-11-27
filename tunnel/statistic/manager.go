@@ -26,7 +26,7 @@ func init() {
 }
 
 type Manager struct {
-	closedFlows closedFlowHistory
+	closedFlows        closedFlowHistory
 	connections        xsync.Map[string, Tracker]
 	uploadTemp         atomic.Int64
 	downloadTemp       atomic.Int64
@@ -52,12 +52,13 @@ func (m *Manager) Join(c Tracker) {
 }
 
 func (m *Manager) Leave(c Tracker) {
-	if !m.closedFlows.enabled.Load() {
+	history := m.closedFlows.current.Load()
+	if history == nil {
 		m.connections.Delete(c.ID())
 		return
 	}
 	if removed, ok := m.connections.LoadAndDelete(c.ID()); ok {
-		m.closedFlows.record(removed.Info())
+		history.record(removed.Info())
 	}
 }
 
