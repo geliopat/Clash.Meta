@@ -9,7 +9,7 @@ Status: integration candidate, NOT a validated release. Windows is the target of
 - `FlClashZ`: replayable independent commits on the clean upstream baseline.
 - Client checkpoint: geliopat/FlClashZ `archive/v1.1.5-before-core-integration`, `64b3a6a1f8285f32822eceb5eac192eb0e9a381f`.
 
-Only a pinned, validated commit is eligible for production use. The client retains its local sing-tun replacement, Windows listener ownership, linked Helper/Zapret lifecycle, security boundaries, resource paths, profile ownership rules, and subscriptions.
+Only a pinned, validated commit is eligible for production use. The client uses the original sing-tun module and retains Windows listener ownership, linked Helper/Zapret lifecycle, security boundaries, resource paths, profile ownership rules, and subscriptions.
 
 ## Ported patch groups
 
@@ -54,7 +54,13 @@ Repeat the final command only for reviewed, still-required commits. Conflicts st
 ## Open acceptance gates
 
 - All patch code and tests above are committed but not compiled or executed. No CI dispatch.
-- Check Go version/toolchain and the local sing-tun replacement. The core module remains `github.com/metacubex/mihomo`.
+- Check Go version/toolchain and upstream sing-tun dependency. The core module remains `github.com/metacubex/mihomo`.
 - Validate simultaneous profile/provider replacement, duplicate outbound names and stable route identity (native tracker attribution still names chains), query attribution under singleflight and cache clearing, network-reset lifetime, and URL-test/held-pick interactions.
 - Adopt native hooks on the client atomically with removal of redundant accounting/DNS/delay polling, while preserving early inbound closure, bounded event queues, route epochs, active/inactive behavior, actual resource ownership and linked lifecycle. Wire the timeout setting and native network resets. Extend IPC only compatibly.
-- Client currently uses stock v1.19.34 and has not yet been switched to this fork. Do not mark the stage complete until all selected patches and the integration are reviewed and tested.
+- Client now pins this fork via a gitlink; the integration is not validated. Do not mark the stage complete until all selected patches and the integration are reviewed and tested.
+
+## Independent Windows release infrastructure
+
+The manual-only workflow `.github/workflows/flclashz-core-release.yml` builds `FlClashCore.exe` from a pinned client commit and checks the exact engine gitlink against the reviewed `FlClashZ` history. It does not build Flutter, Helper or Zapret. The publish input defaults to false. The optional publish job uses a separate Ed25519 signing key, checks its public key, and creates a release with a `flclashz-core-` tag (not the upstream `v*` tag pattern). Configure `CORE_UPDATE_SIGNING_KEY` and `FLCLASHZ_CORE_UPDATE_PUBLIC_KEY` before publishing; pin that public key in both client and privileged verifier. GitHub requires workflow_dispatch workflows on the default branch; the current default `main` is unrelated, so configure the default branch explicitly before first dispatch. No build or release has been run.
+
+The canonical manifest signed bytes are UTF-8 lines: domain `flclashz-core-manifest-v1`, schema, product, version, mihomoVersion, engineRevision, hostRevision, ipcRevision, os, arch, name, size (decimal), sha256 (lowercase), each terminated by LF. All fields are constrained to their expected format. URL is not signed so an HTTPS mirror may serve the same authenticated bytes. The client and Helper must verify signatures before executing any candidate, including metadata probes. The updater remains to be implemented.

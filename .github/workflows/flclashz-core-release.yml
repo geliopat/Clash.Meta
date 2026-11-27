@@ -1,0 +1,159 @@
+name: FlClashZ independent Windows core
+
+on:
+  workflow_dispatch:
+    inputs:
+      host_sha:
+        description: Exact reviewed FlClashZ client source commit (40 hex digits)
+        required: true
+        type: string
+      engine_sha:
+        description: Exact reviewed Mihomo FlClashZ commit pinned by host gitlink
+        required: true
+        type: string
+      version:
+        description: Independent version e.g. v1.19.34-z.1
+        required: true
+        type: string
+      publish:
+        description: Explicitly publish the signed core release after tests
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flclashz-core-release
+  cancel-in-progress: false
+
+env:
+  GO_VERSION: '1.27.1'
+  GOWORK: 'off'
+  HOST_SHA: ${{ inputs.host_sha }}
+  ENGINE_SHA: ${{ inputs.engine_sha }}
+  CORE_VERSION: ${{ inputs.version }}
+
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/FlClashZ' && github.repository == 'geliopat/Clash.Meta'
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - name: Validate inputs
+        shell: pwsh
+        run: |
+          if ($env:HOST_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:ENGINE_SHA -cnotmatch '^[0-9a-f]{40}$') { throw 'Use exact SHA inputs' }
+          if ($env:CORE_VERSION -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-z\.[1-9][0-9]*$') { throw 'Invalid core version' }
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: engine-reference
+      - name: Verify engine revision belongs to the reviewed branch
+        shell: pwsh
+        working-directory: engine-reference
+        run: |
+          git merge-base --is-ancestor $env:ENGINE_SHA HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Engine revision is not on the reviewed branch history' }
+      - uses: actions/checkout@v5
+        with:
+          repository: geliopat/FlClashZ
+          ref: ${{ inputs.host_sha }}
+          path: host
+          submodules: true
+          persist-credentials: false
+      - name: Check immutable host and engine pins
+        shell: pwsh
+        working-directory: host
+        run: |
+          if ((git rev-parse HEAD).Trim() -cne $env:HOST_SHA) { throw 'Host revision mismatch' }
+          $link = (git rev-parse HEAD:core/third_party/mihomo).Trim()
+          $actual = (git -C core/third_party/mihomo rev-parse HEAD).Trim()
+          if ($link -cne $env:ENGINE_SHA -or $actual -cne $env:ENGINE_SHA) { throw 'Engine gitlink mismatch' }
+          $cfg = Get-Content build_config.yaml -Raw
+          $upstream = $env:CORE_VERSION.Split('-')[0]
+          if ($cfg -notmatch ('(?m)^core_version: ' + [regex]::Escape($upstream) + '\s*$')) { throw 'Upstream version mismatch' }
+          if ($cfg -notmatch '(?m)^tags: with_gvisor\s*$' -or $cfg -notmatch '(?m)^go_ldflags: "-w -s"\s*$') { throw 'Build flags changed; review standalone pipeline' }
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: host/core/go.sum
+      - name: Test core packages and selected native patches
+        working-directory: host/core
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Host core tests failed' }
+          go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m github.com/metacubex/mihomo/adapter/provider github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/dns github.com/metacubex/mihomo/tunnel/statistic
+          if ($LASTEXITCODE -ne 0) { throw 'Native tests failed' }
+      - name: Build only FlClashCore.exe and verify identity
+        shell: pwsh
+        working-directory: host/core
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          GOAMD64: v1
+          CGO_ENABLED: '0'
+        run: |
+          $upstream = $env:CORE_VERSION.Split('-')[0]
+          $output = Join-Path $env:GITHUB_WORKSPACE 'core-dist'
+          New-Item -ItemType Directory -Force $output | Out-Null
+          $exe = Join-Path $output 'FlClashCore.exe'
+          $flags = "-w -s -X github.com/metacubex/mihomo/constant.Version=$upstream -X main.releaseVersion=$env:CORE_VERSION -X main.engineRevision=$env:ENGINE_SHA -X main.hostRevision=$env:HOST_SHA"
+          go build -mod=readonly -trimpath -tags with_gvisor "-ldflags=$flags" -o $exe ./cmd/core
+          if ($LASTEXITCODE -ne 0) { throw 'Core build failed' }
+          $raw = & $exe --core-info
+          if ($LASTEXITCODE -ne 0) { throw 'Core info failed' }
+          $info = $raw | ConvertFrom-Json
+          if ($info.product -cne 'FlClashZ-core' -or $info.version -cne $env:CORE_VERSION -or $info.mihomoVersion -cne $upstream -or $info.engineRevision -cne $env:ENGINE_SHA -or $info.hostRevision -cne $env:HOST_SHA -or $info.ipcRevision -ne 1 -or $info.os -cne 'windows' -or $info.arch -cne 'amd64') { throw 'Incompatible identity' }
+          $raw | Set-Content -Encoding utf8NoBOM (Join-Path $output 'core-info.json')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flclashz-core-windows-amd64
+          path: core-dist/
+          if-no-files-found: error
+
+  publish:
+    if: inputs.publish && github.ref == 'refs/heads/FlClashZ' && github.repository == 'geliopat/Clash.Meta'
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: flclashz-core-windows-amd64
+          path: core-dist
+      - name: Sign immutable core identity and executable hash
+        env:
+          CORE_SIGNING_KEY: ${{ secrets.CORE_UPDATE_SIGNING_KEY }}
+          CORE_PUBLIC_KEY: ${{ vars.FLCLASHZ_CORE_UPDATE_PUBLIC_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          go run ./tools/flclashz-core-manifest.go -dir core-dist -version "$CORE_VERSION" -engine "$ENGINE_SHA" -host "$HOST_SHA"
+      - name: Publish explicitly requested release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="flclashz-core-$CORE_VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release already exists"; exit 1
+          fi
+          gh release create "$tag" core-dist/FlClashCore.exe core-dist/core-manifest.json --target "$ENGINE_SHA" --title "FlClashZ core $CORE_VERSION" --notes "Mihomo revision: $ENGINE_SHA; host adapter revision: $HOST_SHA; IPC revision: 1; Windows amd64." --latest
