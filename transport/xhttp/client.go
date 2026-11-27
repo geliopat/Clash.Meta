@@ -359,7 +359,7 @@ func (c *Client) DialStreamOne(ctx context.Context) (net.Conn, error) {
 	// This breaks the deadlock where CDN buffers response headers until the
 	// server sends body data, but the server waits for our request body,
 	// which can't be sent because we haven't returned the conn yet.
-	gotConn := make(chan bool, 1)
+	gotConn := newDialSignal()
 
 	reqCtx, reqCancel := context.WithCancel(c.ctx) // reqCtx must alive during conn not closed
 	stop := contextutils.AfterFunc(ctx, reqCancel) // temporarily connect ctx with reqCtx when dialing
@@ -368,10 +368,7 @@ func (c *Client) DialStreamOne(ctx context.Context) (net.Conn, error) {
 	addrCtx := httputils.NewAddrContext(&conn.NetAddr, reqCtx)
 	streamCtx := httptrace.WithClientTrace(addrCtx, &httptrace.ClientTrace{
 		GotConn: func(info httptrace.GotConnInfo) {
-			select {
-			case gotConn <- true:
-			default: // GotConn maybe called multiple times, ignore the second and later calls
-			}
+			gotConn.connected()
 		},
 	})
 
@@ -399,25 +396,27 @@ func (c *Client) DialStreamOne(ctx context.Context) (net.Conn, error) {
 		resp, err := transport.RoundTrip(req)
 		if err != nil {
 			wrc.CloseWithError(err)
-			close(gotConn)
+			gotConn.finish(err)
 			return
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			_ = resp.Body.Close()
-			wrc.CloseWithError(fmt.Errorf("xhttp stream-one bad status: %s", resp.Status))
+			err := fmt.Errorf("xhttp stream-one bad status: %s", resp.Status)
+			wrc.CloseWithError(err)
+			gotConn.finish(err)
 			return
 		}
 		wrc.Set(resp.Body)
+		gotConn.finish(nil)
 	}()
 
-	if !<-gotConn {
+	if err := gotConn.wait(reqCtx); err != nil {
 		// RoundTrip failed before TCP connected (e.g. DNS failure)
 		_ = pr.Close()
 		_ = pw.Close()
 		httputils.CloseTransport(transport)
 		reqCancel()
-		var buf [0]byte
-		_, err = wrc.Read(buf[:])
+		_ = wrc.Close()
 		return nil, err
 	}
 
@@ -460,7 +459,7 @@ func (c *Client) DialStreamUp(ctx context.Context) (net.Conn, error) {
 	sessionID := c.generateSessionID()
 
 	// Async download: avoid blocking on CDN response header buffering
-	gotConn := make(chan bool, 1)
+	gotConn := newDialSignal()
 
 	reqCtx, reqCancel := context.WithCancel(c.ctx) // reqCtx must alive during conn not closed
 	stop := contextutils.AfterFunc(ctx, reqCancel) // temporarily connect ctx with reqCtx when dialing
@@ -469,10 +468,7 @@ func (c *Client) DialStreamUp(ctx context.Context) (net.Conn, error) {
 	addrCtx := httputils.NewAddrContext(&conn.NetAddr, reqCtx)
 	downloadCtx := httptrace.WithClientTrace(addrCtx, &httptrace.ClientTrace{
 		GotConn: func(info httptrace.GotConnInfo) {
-			select {
-			case gotConn <- true:
-			default: // GotConn maybe called multiple times, ignore the second and later calls
-			}
+			gotConn.connected()
 		},
 	})
 
@@ -524,25 +520,27 @@ func (c *Client) DialStreamUp(ctx context.Context) (net.Conn, error) {
 		resp, err := downloadTransport.RoundTrip(downloadReq)
 		if err != nil {
 			wrc.CloseWithError(err)
-			close(gotConn)
+			gotConn.finish(err)
 			return
 		}
 		if resp.StatusCode != http.StatusOK {
 			_ = resp.Body.Close()
-			wrc.CloseWithError(fmt.Errorf("xhttp stream-up download bad status: %s", resp.Status))
+			err := fmt.Errorf("xhttp stream-up download bad status: %s", resp.Status)
+			wrc.CloseWithError(err)
+			gotConn.finish(err)
 			return
 		}
 		wrc.Set(resp.Body)
+		gotConn.finish(nil)
 	}()
 
-	if !<-gotConn {
+	if err := gotConn.wait(reqCtx); err != nil {
 		_ = pr.Close()
 		_ = pw.Close()
 		httputils.CloseTransport(uploadTransport)
 		httputils.CloseTransport(downloadTransport)
 		reqCancel()
-		var buf [0]byte
-		_, err = wrc.Read(buf[:])
+		_ = wrc.Close()
 		return nil, err
 	}
 
@@ -607,7 +605,7 @@ func (c *Client) DialPacketUp(ctx context.Context) (net.Conn, error) {
 	conn := &Conn{writer: writer}
 
 	// Async download: avoid blocking on CDN response header buffering
-	gotConn := make(chan bool, 1)
+	gotConn := newDialSignal()
 
 	reqCtx, reqCancel := context.WithCancel(c.ctx) // reqCtx must alive during conn not closed
 	stop := contextutils.AfterFunc(ctx, reqCancel) // temporarily connect ctx with reqCtx when dialing
@@ -616,10 +614,7 @@ func (c *Client) DialPacketUp(ctx context.Context) (net.Conn, error) {
 	addrCtx := httputils.NewAddrContext(&conn.NetAddr, reqCtx)
 	downloadCtx := httptrace.WithClientTrace(addrCtx, &httptrace.ClientTrace{
 		GotConn: func(info httptrace.GotConnInfo) {
-			select {
-			case gotConn <- true:
-			default: // GotConn maybe called multiple times, ignore the second and later calls
-			}
+			gotConn.connected()
 		},
 	})
 
@@ -633,12 +628,14 @@ func (c *Client) DialPacketUp(ctx context.Context) (net.Conn, error) {
 		httputils.CloseTransport(uploadTransport)
 		httputils.CloseTransport(downloadTransport)
 		reqCancel()
+		writerCancel()
 		return nil, err
 	}
 	if err = downloadCfg.FillDownloadRequest(downloadReq, sessionID); err != nil {
 		httputils.CloseTransport(uploadTransport)
 		httputils.CloseTransport(downloadTransport)
 		reqCancel()
+		writerCancel()
 		return nil, err
 	}
 	downloadReq.Host = downloadCfg.Host
@@ -649,23 +646,26 @@ func (c *Client) DialPacketUp(ctx context.Context) (net.Conn, error) {
 		resp, err := downloadTransport.RoundTrip(downloadReq)
 		if err != nil {
 			wrc.CloseWithError(err)
-			close(gotConn)
+			gotConn.finish(err)
 			return
 		}
 		if resp.StatusCode != http.StatusOK {
 			_ = resp.Body.Close()
-			wrc.CloseWithError(fmt.Errorf("xhttp packet-up download bad status: %s", resp.Status))
+			err := fmt.Errorf("xhttp packet-up download bad status: %s", resp.Status)
+			wrc.CloseWithError(err)
+			gotConn.finish(err)
 			return
 		}
 		wrc.Set(resp.Body)
+		gotConn.finish(nil)
 	}()
 
-	if !<-gotConn {
+	if err := gotConn.wait(reqCtx); err != nil {
 		httputils.CloseTransport(uploadTransport)
 		httputils.CloseTransport(downloadTransport)
 		reqCancel()
-		var buf [0]byte
-		_, err = wrc.Read(buf[:])
+		writerCancel()
+		_ = wrc.Close()
 		return nil, err
 	}
 
