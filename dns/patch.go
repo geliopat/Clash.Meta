@@ -43,8 +43,8 @@ func queryInitiator(ctx context.Context) string {
 // remembered per resolver and question when the exchange finishes.
 var answeredBy = lru.New[string, string](lru.WithSize[string, string](4096))
 
-func answeredByKey(r *Resolver, q D.Question) string {
-	return fmt.Sprintf("%p %s", r, q.String())
+func answeredByKey(r *Resolver, q D.Question, epoch uint64) string {
+	return fmt.Sprintf("%p %d %s", r, epoch, q.String())
 }
 
 func (r *Resolver) traceCacheHit(ctx context.Context, q D.Question, msg *D.Msg) {
@@ -52,7 +52,7 @@ func (r *Resolver) traceCacheHit(ctx context.Context, q D.Question, msg *D.Msg) 
 	if notify == nil {
 		return
 	}
-	upstream, _ := answeredBy.Get(answeredByKey(r, q))
+	upstream, _ := answeredBy.Get(answeredByKey(r, q, r.networkGeneration.snapshot()))
 	notify(QueryRecord{
 		Question:  q,
 		Msg:       msg,
@@ -68,6 +68,7 @@ type exchangeTrace struct {
 	resolver  *Resolver
 	question  D.Question
 	initiator string
+	epoch uint64
 	start     time.Time
 
 	mu        sync.Mutex
@@ -76,7 +77,7 @@ type exchangeTrace struct {
 
 type exchangeTraceKey struct{}
 
-func (r *Resolver) traceExchange(ctx context.Context, q D.Question, initiator string) (context.Context, *exchangeTrace) {
+func (r *Resolver) traceExchange(ctx context.Context, q D.Question, initiator string, epoch uint64) (context.Context, *exchangeTrace) {
 	notify := DefaultQueryNotify
 	if notify == nil {
 		return ctx, nil
@@ -86,6 +87,7 @@ func (r *Resolver) traceExchange(ctx context.Context, q D.Question, initiator st
 		resolver:  r,
 		question:  q,
 		initiator: initiator,
+		epoch: epoch,
 		start:     time.Now(),
 		upstreams: map[*D.Msg]string{},
 	}
@@ -118,7 +120,9 @@ func (t *exchangeTrace) finish(msg *D.Msg, err error) {
 		record.Upstream = t.upstreams[msg]
 		t.mu.Unlock()
 		if record.Upstream != "" {
-			answeredBy.Set(answeredByKey(t.resolver, t.question), record.Upstream)
+			t.resolver.networkGeneration.commit(t.epoch, func() {
+				answeredBy.Set(answeredByKey(t.resolver, t.question, t.epoch), record.Upstream)
+			})
 		}
 	}
 	t.notify(record)
