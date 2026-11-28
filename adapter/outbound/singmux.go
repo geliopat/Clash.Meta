@@ -121,3 +121,10 @@ func NewSingMux(option SingMuxOption, proxy ProxyAdapter) (ProxyAdapter, error) 
 	}
 	return outbound, nil
 }
+
+func (s *SingMux) ChainProbeDialer() C.Dialer {
+	if source, ok := s.ProxyAdapter.(interface{ ChainProbeDialer() C.Dialer }); ok {
+		return source.ChainProbeDialer()
+	}
+	return nil
+}
