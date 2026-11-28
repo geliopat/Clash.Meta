@@ -3,6 +3,9 @@ on:
   push:
     branches: [candidate/z3-integrated-patches]
   workflow_dispatch:
+concurrency:
+  group: z3-integrated-core-audit
+  cancel-in-progress: true
 permissions:
   contents: read
 env:
@@ -113,3 +116,51 @@ jobs:
       - name: Check native and host diagnostic races
         working-directory: host/core
         run: go test -mod=readonly -race -count=1 -tags with_gvisor -timeout 10m -run '^(TestClosedFlow|TestExpiredBusyTransport|TestChain|TestXHTTPDial|TestXHTTPConn|TestAdaptiveDelayScore|TestNetworkGeneration|TestDNSStages|TestNativeDiagnostics|TestProfileProbeSettings|TestWindowsRejectedConfig|TestWindowsColdStart|TestStartingTheListeners)' . github.com/metacubex/mihomo/adapter github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/dns
+
+  native-complete:
+    needs: replay
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.ENGINE_SHA }}
+          path: engine
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: engine/go.sum
+      - name: Complete native module suite (no package or test filter)
+        working-directory: engine
+        run: go test -mod=readonly -count=1 -tags with_gvisor -timeout 15m ./...
+      - name: Static Go analysis across native module
+        working-directory: engine
+        run: go vet -mod=readonly -tags with_gvisor ./...
+  host-static:
+    needs: replay
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: geliopat/FlClashZ
+          ref: ${{ env.HOST_SHA }}
+          path: host
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: host/core/go.sum
+      - name: Static Go analysis across host adapter
+        working-directory: host/core
+        run: go vet -mod=readonly -tags with_gvisor ./...
