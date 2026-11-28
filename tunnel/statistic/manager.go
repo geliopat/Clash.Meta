@@ -2,6 +2,7 @@ package statistic
 
 import (
 	"os"
+	stdatomic "sync/atomic"
 	"time"
 
 	"github.com/metacubex/mihomo/common/atomic"
@@ -26,6 +27,8 @@ func init() {
 }
 
 type Manager struct {
+	closedFlows        closedFlowHistory
+	closedFlowEvents   stdatomic.Pointer[ClosedFlowSubscription]
 	connections        xsync.Map[string, Tracker]
 	uploadTemp         atomic.Int64
 	downloadTemp       atomic.Int64
@@ -40,7 +43,7 @@ type Manager struct {
 	proxyUploadTotal   atomic.Int64
 	proxyDownloadTotal atomic.Int64
 	pid                int32
-	memory             uint64
+	memory             stdatomic.Uint64
 }
 
 func (m *Manager) Join(c Tracker) {
@@ -51,7 +54,22 @@ func (m *Manager) Join(c Tracker) {
 }
 
 func (m *Manager) Leave(c Tracker) {
-	m.connections.Delete(c.ID())
+	history := m.closedFlows.current.Load()
+	events := m.closedFlowEvents.Load()
+	if history == nil && events == nil {
+		m.connections.Delete(c.ID())
+		return
+	}
+	if removed, ok := m.connections.LoadAndDelete(c.ID()); ok {
+		if info := removed.Info(); info != nil {
+			event := snapshotClosedFlow(info)
+			if history != nil { history.record(event) }
+			if events != nil {
+				event.Chains = append([]string(nil), event.Chains...)
+				events.publish(event)
+			}
+		}
+	}
 }
 
 func (m *Manager) Get(id string) (c Tracker) {
@@ -95,7 +113,7 @@ func (m *Manager) Total() (up, down int64) {
 
 func (m *Manager) Memory() uint64 {
 	m.updateMemory()
-	return m.memory
+	return m.memory.Load()
 }
 
 func (m *Manager) Snapshot() *Snapshot {
@@ -108,7 +126,7 @@ func (m *Manager) Snapshot() *Snapshot {
 		UploadTotal:   m.uploadTotal.Load(),
 		DownloadTotal: m.downloadTotal.Load(),
 		Connections:   connections,
-		Memory:        m.memory,
+		Memory:        m.memory.Load(),
 	}
 }
 
@@ -117,7 +135,7 @@ func (m *Manager) updateMemory() {
 	if err != nil {
 		return
 	}
-	m.memory = stat.RSS
+	m.memory.Store(stat.RSS)
 }
 
 func (m *Manager) ResetStatistic() {
