@@ -6,10 +6,7 @@ on:
       - '.github/workflows/flclashz-core-auto.yml'
       - 'tools/replay-flclashz-core.py'
       - 'tools/flclashz-core-patches.txt'
-  workflow_run:
-    workflows: [Validate consolidated stage-two core]
-    types: [completed]
-    branches: [candidate/stage2-release]
+      - 'tools/test-core-ipc.ps1'
   schedule:
     - cron: '23 4 * * *'
   workflow_dispatch:
@@ -24,13 +21,13 @@ env:
   GO_VERSION: '1.27.1'
   GOWORK: 'off'
   PATCH_BASE: '0455d0d28c4526937380505153e65a843d8612e8'
-  PATCH_TIP: '53d2f4fc1cb56aaeba947a1a557eeafd48050737'
+  PATCH_TIP: '88b3bc4604b0008ce08a8c5634b8f9ddd573d533'
   REVIEWED_FLCLASH: 'fea29264f541cba170bb8b7dda84697aa1dbcc3b'
-  HOST_SHA: ${{ vars.FLCLASHZ_AUTO_CORE_HOST_SHA || 'd3899829a60962c0f1fe9d8d59017529b03b984a' }}
+  HOST_SHA: '8640948576d11e707a9306c17ac432ae29a125c4'
 
 jobs:
   prepare:
-    if: github.repository == 'geliopat/Clash.Meta' && github.ref == 'refs/heads/FlClashZ' && (github.event_name != 'workflow_run' || github.event.workflow_run.id == 46077612549)
+    if: github.repository == 'geliopat/Clash.Meta' && github.ref == 'refs/heads/FlClashZ'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -54,16 +51,16 @@ jobs:
         run: |
           set -euo pipefail
           echo "build=false" >> "$GITHUB_OUTPUT"
-          # Initial stage-two promotion is bound to a successful immutable
-          # verification run, including replay, Windows build and race tests.
-          validation=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46077612549")
-          if [[ "$(jq -r .status <<< "$validation")" != completed ]]; then
-            echo "::error::Consolidated validation must complete before a release build."
-            exit 1
-          fi
-          jq -e 'select(.head_sha == "5da6ffcdcd8b86882018752701f13fe4d0db5018" and .head_branch == "candidate/stage2-release" and .head_repository.full_name == "geliopat/Clash.Meta" and .conclusion == "success") | .id == 46077612549' <<< "$validation" >/dev/null
-          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46077612549/jobs?per_page=100")
+          # Both exact immutable candidate builds must be green. No override
+          # variable may substitute another host revision for this review.
+          validation=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46089480949")
+          jq -e 'select(.head_sha == "1bca9b3f76c28bb99f6b273cadce3ba17619f849" and .head_branch == "candidate/core-z2-validation" and .head_repository.full_name == "geliopat/Clash.Meta" and .conclusion == "success") | .id == 46089480949' <<< "$validation" >/dev/null
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46089480949/jobs?per_page=100")
           jq -e '[.jobs[] | select(.conclusion == "success") | .name] | sort == ["race","replay","windows"]' <<< "$jobs" >/dev/null
+          validation=$(gh api "repos/geliopat/FlClashZ/actions/runs/46089395245")
+          jq -e 'select(.head_sha == "8640948576d11e707a9306c17ac432ae29a125c4" and .head_branch == "work/v1.1.5-ui-config" and .head_repository.full_name == "geliopat/FlClashZ" and .conclusion == "success") | .id == 46089395245' <<< "$validation" >/dev/null
+          jobs=$(gh api "repos/geliopat/FlClashZ/actions/runs/46089395245/jobs?per_page=100")
+          jq -e '[.jobs[] | select(.conclusion == "success") | .name] | sort == ["native-chain-api","public_key","windows"]' <<< "$jobs" >/dev/null
           git config user.name "FlClashZ CI"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config core.hooksPath /dev/null
@@ -165,6 +162,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ github.sha }}
+          path: validation
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
           repository: geliopat/FlClashZ
           ref: ${{ needs.prepare.outputs.host }}
           path: host
@@ -195,7 +197,7 @@ jobs:
         run: |
           go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m ./...
           if ($LASTEXITCODE -ne 0) { throw 'Host core tests failed' }
-          go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m github.com/metacubex/mihomo/adapter/provider github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/dns github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp
+          go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m github.com/metacubex/mihomo/adapter github.com/metacubex/mihomo/adapter/provider github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/dns github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp
           if ($LASTEXITCODE -ne 0) { throw 'Native tests failed' }
       - name: Build and verify independent executable
         working-directory: host/core
@@ -217,6 +219,7 @@ jobs:
           $info = $raw | ConvertFrom-Json
           if ($info.product -cne 'FlClashZ-core' -or $info.version -cne $env:CORE_VERSION -or $info.mihomoVersion -cne $upstream -or $info.engineRevision -cne $env:ENGINE_SHA -or $info.hostRevision -cne $env:HOST_SHA -or $info.ipcRevision -ne 1 -or $info.os -cne 'windows' -or $info.arch -cne 'amd64') { throw 'Incompatible identity' }
           $raw | Set-Content -Encoding utf8NoBOM (Join-Path $output 'core-info.json')
+          & (Join-Path $env:GITHUB_WORKSPACE 'validation/tools/test-core-ipc.ps1') -Exe $exe -Version $env:CORE_VERSION -Engine $env:ENGINE_SHA -HostRevision $env:HOST_SHA
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: core-release-request
@@ -248,4 +251,4 @@ jobs:
           cache-dependency-path: host/core/go.sum
       - name: Verify targeted race regressions
         working-directory: host/core
-        run: go test -mod=readonly -race -count=1 -tags with_gvisor -timeout 10m -run '^(TestClosedFlow|TestExpiredBusyTransport|TestChainDiagnostics|TestChainHealth|TestXHTTPDial|TestXHTTPConn|TestAdaptiveDelayScore|TestNetworkGeneration|TestDNSStages)' github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/dns
+        run: go test -mod=readonly -race -count=1 -tags with_gvisor -timeout 10m -run '^(TestClosedFlow|TestExpiredBusyTransport|TestChain|TestNativeDiagnostics|TestXHTTPDial|TestXHTTPConn|TestAdaptiveDelayScore|TestNetworkGeneration|TestDNSStages)' . github.com/metacubex/mihomo/adapter github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/dns

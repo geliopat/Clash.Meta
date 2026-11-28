@@ -428,3 +428,14 @@ func NewAutoCloseProxyAdapter(adapter ProxyAdapter) ProxyAdapter {
 	runtime.SetFinalizer(proxy, (*autoCloseProxyAdapter).Close)
 	return proxy
 }
+
+// ChainProbeDialer returns the actual immutable dialer installed by the
+// constructor. It is for the trusted Go adapter, not a network or IPC API.
+func (b *Base) ChainProbeDialer() C.Dialer { return b.dialer }
+
+func (p *autoCloseProxyAdapter) ChainProbeDialer() C.Dialer {
+	if source, ok := p.ProxyAdapter.(interface{ ChainProbeDialer() C.Dialer }); ok {
+		return source.ChainProbeDialer()
+	}
+	return nil
+}

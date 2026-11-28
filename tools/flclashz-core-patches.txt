@@ -23,3 +23,5 @@ d303eb00bcf48c15b9bd96177504c0326744dda0 # fix(urltest): bound cached unmeasured
 94428b5a97a278c90ad0cbd5c4d5cd954c3e0232 # XHTTP lifecycle fixes
 e4ab7542e106fa44e8f6ef8d009e460a54e1d51b # dialer identity and chain diagnostics
 53d2f4fc1cb56aaeba947a1a557eeafd48050737 # chain health and adaptive balancing
+
+88b3bc4604b0008ce08a8c5634b8f9ddd573d533 # exact live owner probe source for client adapter
