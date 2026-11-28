@@ -1,0 +1,27 @@
+# Reviewed network engine patches in dependency order.
+# Remove or replace only after review against the new upstream revision.
+4d0868f6996b003ff08ddcedf43e6d8a0ab5fe75 # fix(core): detect recursive dialer-proxy loops
+211a2ce6e0d0171f599c1c7ae9d99fd4d608b276 # feat(groups): honor use-position for provider ordering
+cae65fd129b5fa870cd00548dfc1eac0f99e11c1 # fix(dns): correct Windows connectivity-check host names
+cfd3a63e7cb42e5e930e17d8b7ac90e6f3b3e07b # feat(provider): recover effective proxy mappings
+c368ccd0a21c99ac3cdfab7b038a60c29158dd91 # feat(route): expose the native Mihomo route matcher
+da401a094d7e60c7c1760fa7e0531bbe00b6310d # feat(network): reopen WireGuard, Hysteria2 and TUIC transports
+de310fcb54f5728d13fb72e9236d7fcb8086d2f5 # perf(tunnel): add synchronized proxy snapshots and deterministic provider ordering
+38b1c6028b8bf439b1600ab6ce0fdba6b256ee75 # refactor(tunnel): keep deterministic ordering without additional package dependency
+056a734efbf4dfc7780883b2981740e6528d43ac # feat(statistic): account proxied bytes in native trackers and publish connection events
+53803b80a954448c664e6fded9c357c157d5eee3 # feat(dns): trace native queries and clear resolver and transport state
+9f2dbd352a096488b84e19569918f049193a69a7 # fix(healthcheck): port timeout and provider-generation checks with synchronized snapshots
+3a97e8da9f1e8ed21c11dbee545b05589c9c5fc3 # feat(delay): publish URL test result after updating its history
+6947c43fef9b7da3f79452b111a461e62f7e41e9 # feat(tunnel): notify host of exhausted TCP and UDP dial failures
+d303eb00bcf48c15b9bd96177504c0326744dda0 # fix(urltest): bound cached unmeasured picks to one second
+933e2283611fb6aa1e95c1192c9099e80da50b65 # fix(delay): include proxy identity and history timestamp in native event
+2732d34e4b32d5b5d1f8d36223d77b4813babaa7 # fix(core): preserve actual outbound type and forward transport resets
+
+# Consolidated stage-two candidate patches; promote only after validation.
+3203ac929641fc0ad4c6fbbf2dfa063f600a1830 # connection history and events
+4cf5347ada021a4c4740906d49c256253b93eb63 # DNS cache generations and diagnostic stages
+52a202d79f3aa5043c84ebf68d22206d1f4903ff # XHTTP lifecycle fixes
+1dc8af754d1b5d9654297d3bd649770eba776ecd # dialer identity and chain diagnostics
+c36c2b8364518e6f7e53c17d5d36e60b83165a71 # chain health and adaptive balancing
+
+d6f29e555e63906208d9b5cba098af802126ba24 # exact live owner probe source for client adapter
