@@ -128,8 +128,8 @@ func (p *path) GetPathByHash(prefix, name string) string {
 }
 
 func (p *path) MMDB() string {
-	if file, ok := p.profileGeoDataPath(GeoDataMMDB); ok {
-		return file
+	if p.geoProfile.Load() != nil {
+		return p.activeGeoDataPath(GeoDataMMDB)
 	}
 	files, err := os.ReadDir(p.homeDir)
 	if err != nil {
@@ -152,8 +152,8 @@ func (p *path) MMDB() string {
 }
 
 func (p *path) ASN() string {
-	if file, ok := p.profileGeoDataPath(GeoDataASN); ok {
-		return file
+	if p.geoProfile.Load() != nil {
+		return p.activeGeoDataPath(GeoDataASN)
 	}
 	files, err := os.ReadDir(p.homeDir)
 	if err != nil {
@@ -201,8 +201,8 @@ func (p *path) Cache() string {
 }
 
 func (p *path) GeoIP() string {
-	if file, ok := p.profileGeoDataPath(GeoDataIP); ok {
-		return file
+	if p.geoProfile.Load() != nil {
+		return p.activeGeoDataPath(GeoDataIP)
 	}
 	files, err := os.ReadDir(p.homeDir)
 	if err != nil {
@@ -223,8 +223,8 @@ func (p *path) GeoIP() string {
 }
 
 func (p *path) GeoSite() string {
-	if file, ok := p.profileGeoDataPath(GeoDataSite); ok {
-		return file
+	if p.geoProfile.Load() != nil {
+		return p.activeGeoDataPath(GeoDataSite)
 	}
 	files, err := os.ReadDir(p.homeDir)
 	if err != nil {
@@ -245,9 +245,21 @@ func (p *path) GeoSite() string {
 }
 
 func (p *path) GetAssetLocation(file string) string {
-	if kind, ok := geoDataKindForName(file); ok {
-		if scoped, ok := p.profileGeoDataPath(kind); ok {
-			return scoped
+	if p.geoProfile.Load() != nil {
+		if kind, ok := geoDataKindForName(file); ok {
+			if scoped, ok := p.profileGeoDataPath(kind); ok {
+				return scoped
+			}
+			switch kind {
+			case GeoDataIP:
+				return p.GeoIP()
+			case GeoDataSite:
+				return p.GeoSite()
+			case GeoDataMMDB:
+				return p.MMDB()
+			case GeoDataASN:
+				return p.ASN()
+			}
 		}
 	}
 	return P.Join(p.homeDir, file)

@@ -22,9 +22,9 @@ const (
 	geoDataKindCount
 )
 
-// ProfileGeoSources contains the effective, already resolved URLs. The host
-// must resolve subscription/default/override precedence before initializing
-// a new process. Changing a source requires a new process, not a live switch.
+// ProfileGeoSources contains ONLY explicit subscription geox-url values.
+// An empty entry inherits the original application file and does not create
+// a private copy. Never populate this struct with resolved global defaults.
 type ProfileGeoSources struct {
 	GeoIP   string
 	GeoSite string
@@ -33,8 +33,9 @@ type ProfileGeoSources struct {
 }
 
 type profileGeoData struct {
-	id    int64
-	paths [geoDataKindCount]string
+	id          int64
+	geodataMode bool
+	paths       [geoDataKindCount]string
 }
 
 var geoDataNames = [geoDataKindCount]string{
@@ -65,11 +66,31 @@ func geoDataKindForName(name string) (GeoDataKind, bool) {
 // MMDB/ASN reader initialization or geo update. It deliberately cannot switch
 // a running process: Mihomo's native matcher caches and mapped databases are
 // process-global. No changes are made to the legacy shared paths.
-func ConfigureProfileGeoData(id int64, sources ProfileGeoSources) error {
-	return Path.configureProfileGeoData(id, sources)
+func ConfigureProfileGeoData(id int64, sources ProfileGeoSources, geodataMode bool) error {
+	return Path.configureProfileGeoData(id, sources, geodataMode)
 }
 
-func (p *path) configureProfileGeoData(id int64, sources ProfileGeoSources) error {
+// ProfileGeoDataKinds identifies private resources eligible for update.
+// GeoSite and ASN are independent of geodata-mode; the two IP formats are
+// mutually exclusive. Missing sources always use the original shared file.
+func ProfileGeoDataKinds(sources ProfileGeoSources, geodataMode bool) []GeoDataKind {
+	var kinds []GeoDataKind
+	for kind, url := range sources.urls() {
+		k := GeoDataKind(kind)
+		if strings.TrimSpace(url) == "" || (k == GeoDataIP && !geodataMode) ||
+			(k == GeoDataMMDB && geodataMode) {
+			continue
+		}
+		kinds = append(kinds, k)
+	}
+	return kinds
+}
+
+func (sources ProfileGeoSources) urls() [geoDataKindCount]string {
+	return [geoDataKindCount]string{sources.GeoIP, sources.GeoSite, sources.MMDB, sources.ASN}
+}
+
+func (p *path) configureProfileGeoData(id int64, sources ProfileGeoSources, geodataMode bool) error {
 	if id <= 0 {
 		return fmt.Errorf("invalid geodata profile id")
 	}
@@ -80,13 +101,10 @@ func (p *path) configureProfileGeoData(id int64, sources ProfileGeoSources) erro
 	if err != nil {
 		return err
 	}
-	urls := [geoDataKindCount]string{sources.GeoIP, sources.GeoSite, sources.MMDB, sources.ASN}
-	candidate := &profileGeoData{id: id}
-	for kind, url := range urls {
-		if strings.TrimSpace(url) == "" {
-			return fmt.Errorf("missing effective geodata source for %s", geoDataFolders[kind])
-		}
-		sum := sha256.Sum256([]byte(url))
+	urls := sources.urls()
+	candidate := &profileGeoData{id: id, geodataMode: geodataMode}
+	for _, kind := range ProfileGeoDataKinds(sources, geodataMode) {
+		sum := sha256.Sum256([]byte(urls[kind]))
 		candidate.paths[kind] = filepath.Join(home, "profiles", "geodata",
 			strconv.FormatInt(id, 10), geoDataFolders[kind], hex.EncodeToString(sum[:]), geoDataNames[kind])
 	}
@@ -100,6 +118,9 @@ func (p *path) configureProfileGeoData(id int64, sources ProfileGeoSources) erro
 		return fmt.Errorf("geodata profile or source changed; a new core process is required")
 	}
 	for _, file := range candidate.paths {
+		if file == "" {
+			continue
+		}
 		if err := makeGeoDataDirectory(home, filepath.Dir(file)); err != nil {
 			return err
 		}
@@ -153,7 +174,37 @@ func (p *path) profileGeoDataPath(kind GeoDataKind) (string, bool) {
 	if scope == nil || kind >= geoDataKindCount {
 		return "", false
 	}
-	return scope.paths[kind], true
+	file := scope.paths[kind]
+	return file, file != ""
+}
+
+// In a configured scope the shared resolver also avoids mutating the
+// historical package-level filename globals on every path lookup.
+func (p *path) activeGeoDataPath(kind GeoDataKind) string {
+	if file, ok := p.profileGeoDataPath(kind); ok {
+		return file
+	}
+	file, err := p.originalGeoDataPath(kind)
+	if err != nil {
+		return ""
+	}
+	return file
+}
+
+// ProfileGeoDataPath reports only private resources, never shared fallbacks.
+// The host uses this to restrict profile-specific update requests.
+func ProfileGeoDataPath(kind GeoDataKind) (string, bool) {
+	return Path.profileGeoDataPath(kind)
+}
+
+// GeoDataLoaderName selects the stable canonical asset name once scoped
+// paths have been configured. Legacy unscoped operation remains unchanged;
+// in scoped mode MMDB discovery cannot change the DAT loader's name.
+func GeoDataLoaderName(kind GeoDataKind, legacy string) string {
+	if Path.geoProfile.Load() != nil && kind < geoDataKindCount {
+		return geoDataNames[kind]
+	}
+	return legacy
 }
 
 // OriginalGeoDataPath resolves the application's shared resource only. It

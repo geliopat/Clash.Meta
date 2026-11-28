@@ -3,31 +3,42 @@
 This commit introduces only the native path foundation. No host or UI is
 wired yet. The existing 22-patch engine tip remains untouched.
 
-- The host resolves the actual effective geox-url entries before any native
-  geodata initialization. Preserve explicit subscription URLs; missing entries
-  use the normal client/default values, not another profile's files.
+- The host passes only explicit subscription geox-url entries to the path
+  scope before any native geodata initialization. Missing entries use the
+  original shared application files and their configured sources. Never
+  create private copies of inherited resources.
 - Freeze the profile identity and effective URLs for the life of the core
   process. Profile or source changes need a coordinated process replacement,
   since Mihomo keeps global matcher caches and mapped IP/ASN readers. A live
   mutation of the global data path is not supported.
-- Store each of GeoIP DAT, GeoSite DAT, MMDB and ASN under
-  profiles/geodata/<profile-id>/<kind>/<SHA256-of-effective-URL>/<filename>.
-  A source change invalidates only the corresponding file. No implicit
-  fallback or copying from shared files. Native loaders and updaters resolve
-  the same path. BundleMRS and unrelated assets remain unchanged.
+- Store only explicitly supplied, mode-eligible resources under
+  profiles/geodata/<profile-id>/<kind>/<SHA256-of-explicit-URL>/<filename>.
+  A source change invalidates only the corresponding file. No fallback from
+  a failed explicit resource to a shared file. Unspecified resources resolve
+  to the originals; inactive IP formats are not assigned private paths.
+  Native loaders and updaters resolve the same path. BundleMRS and unrelated
+  assets remain unchanged.
 - When starting or applying a profile, expose the confirmed effective
   geodata-mode (after overrides/scripts), not merely the selected profile
-  or global settings. Profile information displays GeoIP DAT for true or
-  MMDB for false, together with GeoSite and ASN. Do not show both IP formats.
+  or global settings. Profile information displays only explicitly supplied
+  resources: GeoIP DAT for true or MMDB for false, and GeoSite/ASN when their
+  URLs are supplied. Do not show both IP formats or inherited files here.
   Before confirmation, display an unknown/loading state rather than a guess.
 - Application Settings / Resources updates original shared geo files from
   the application's configured sources, independently of the active
   profile. Keep existing app-managed icons, scripts and rule providers.
-  Shared-file updates do not reload scoped readers or count as profile updates.
-- Profile information updates its HTTP external proxy/rule providers and
-  its own GeoSite, ASN and the selected IP format. File-only providers are
-  not treated as remote downloads. Never substitute a different profile's
-  resources or update an unrelated live profile.
+  Shared-file updates do not reload private scoped readers or count as
+  profile updates. If an active profile inherits a shared resource, respect
+  Windows mapped-file staging and apply the change safely.
+- Profile information supports individual updates and update-all for its
+  private geodata and HTTP external proxy/rule providers. Manual and scheduled
+  subscription refreshes also refresh these resources, even for inactive
+  profiles, without changing the active profile or its routes. File-only
+  providers are not treated as remote downloads. Reuse Mihomo's native
+  HTTPVehicle, ETag/hash comparison and Fetcher machinery where possible.
+  Conditional GET skips bodies on 304; if the server does not supply usable
+  validators, downloading for hash comparison is unavoidable. Do not replace
+  unchanged file contents or rebuild parsed providers unnecessarily.
 - The existing host staging, certificate and validation policy remains
   authoritative (especially Windows mmap and .pending files). The automatic
   updater must observe the same profile mode, scope and URL identity.
