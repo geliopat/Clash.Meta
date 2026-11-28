@@ -54,3 +54,9 @@ wired yet. The existing 22-patch engine tip remains untouched.
   loader and Windows lifecycle/integration tests. Do not publish or promote
   the patch until all acceptance gates pass. Do not alter previous release
   workflow evidence or trigger files.
+
+## Bootstrap and routing audit
+
+- Scoped native initialization stages a bounded HTTP 200 response beside the destination, checks its length and format using the standard DAT loader or MaxMind verifier, syncs it and replaces only after validation. Failed repair preserves the previous bytes. Existing valid files do not download again. The legacy unscoped initialization path is unchanged.
+- The first config parse can require geo rules before the INNER transport is initialized; the existing bootstrap fallback is retained and explicitly logged. A subsequent INNER connection failure must not trigger a direct dial. Scoped HTTPVehicle reads for native external providers opt into required INNER routing (including their configured special proxy). DIRECT selected by Mihomo rules remains legitimate.
+- New bootstrap and routing regression tests are present; no test execution or release promotion. Host scoped refresh requests must also opt into the strict transport with their existing TLS policy. Physical Windows tests, cache bootstrap and applied routing still need verification.
