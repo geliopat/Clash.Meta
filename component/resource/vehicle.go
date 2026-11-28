@@ -12,6 +12,7 @@ import (
 	"github.com/metacubex/mihomo/common/utils"
 	mihomoHttp "github.com/metacubex/mihomo/component/http"
 	"github.com/metacubex/mihomo/component/profile/cachefile"
+	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 
 	"github.com/metacubex/http"
@@ -133,7 +134,11 @@ type httpVehicleETagCache interface {
 
 func (h *HTTPVehicle) Read(ctx context.Context, oldHash utils.HashType) ([]byte, utils.HashType, error) {
 	return h.read(ctx, oldHash, func(ctx context.Context, url string, header http.Header) (*http.Response, error) {
-		return mihomoHttp.HttpRequest(ctx, url, http.MethodGet, header, nil, mihomoHttp.WithSpecialProxy(h.proxy))
+		options := []mihomoHttp.Option{mihomoHttp.WithSpecialProxy(h.proxy)}
+		if C.ProfileGeoDataConfigured() {
+			options = append(options, mihomoHttp.WithRequiredTunnel())
+		}
+		return mihomoHttp.HttpRequest(ctx, url, http.MethodGet, header, nil, options...)
 	}, false, currentHTTPVehicleETagCache)
 }
 
