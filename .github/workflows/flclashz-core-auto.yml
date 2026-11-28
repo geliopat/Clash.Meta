@@ -57,7 +57,7 @@ jobs:
           jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ENGINE_AUDIT_RUN/jobs?per_page=100")
           jq -e '(.total_count == 6) and ([.jobs[] | select(.status == "completed" and .conclusion == "success") | .name] | sort == ["host-static","native-complete (ubuntu-latest)","native-complete (windows-2022)","race","replay","windows"])' <<< "$jobs" >/dev/null
           [[ "$CLIENT_AUDIT_RUN" =~ ^[1-9][0-9]*$ ]]
-          CLIENT_AUDIT_SHA=$(gh api "repos/geliopat/FlClashZ/branches/candidate%2Fz3-final-adapter" --jq .commit.sha)
+          CLIENT_AUDIT_SHA=$(gh api "repos/geliopat/FlClashZ/git/ref/heads/candidate/z3-final-adapter" --jq .object.sha)
           [[ "$CLIENT_AUDIT_SHA" =~ ^[0-9a-f]{40}$ ]]
           validation=$(gh api "repos/geliopat/FlClashZ/actions/runs/$CLIENT_AUDIT_RUN")
           jq -e --arg sha "$CLIENT_AUDIT_SHA" --argjson id "$CLIENT_AUDIT_RUN" 'select(.id == $id and .head_sha == $sha and .head_branch == "candidate/z3-final-adapter" and .head_repository.full_name == "geliopat/FlClashZ" and .event == "workflow_dispatch" and .path == ".github/workflows/full-z3-client-audit.yml")' <<< "$validation" >/dev/null
