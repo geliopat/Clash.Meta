@@ -57,11 +57,11 @@ func getMsgFromCache(c dnsCache, q D.Question) (*D.Msg, time.Time, bool) {
 
 // putMsgToCache puts a dns message into the cache.
 // the msg is copied before being stored in the cache, so it can be modified without affecting the original msg.
-func putMsgToCache(c dnsCache, q D.Question, msg *D.Msg) {
+func putMsgToCache(c dnsCache, q D.Question, msg *D.Msg) bool {
 	// skip dns cache for acme challenge
 	if q.Qtype == D.TypeTXT && strings.HasPrefix(q.Name, "_acme-challenge.") {
 		log.Debugln("[DNS] dns cache ignored because of acme challenge for: %s", q.Name)
-		return
+		return false
 	}
 
 	msg = msg.Copy() // never modify the original msg
@@ -80,10 +80,11 @@ func putMsgToCache(c dnsCache, q D.Question, msg *D.Msg) {
 		ttl = minimalTTL(lo.Concat(msg.Answer, msg.Ns, msg.Extra))
 	}
 	if ttl == 0 {
-		return
+		return false
 	}
 
 	c.SetWithExpire(q.String(), msg, time.Now().Add(time.Duration(ttl)*time.Second))
+	return true
 }
 
 func setMsgTTL(msg *D.Msg, ttl uint32) {
