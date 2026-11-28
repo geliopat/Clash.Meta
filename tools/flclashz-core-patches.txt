@@ -18,10 +18,10 @@ d303eb00bcf48c15b9bd96177504c0326744dda0 # fix(urltest): bound cached unmeasured
 2732d34e4b32d5b5d1f8d36223d77b4813babaa7 # fix(core): preserve actual outbound type and forward transport resets
 
 # Consolidated stage-two candidate patches; promote only after validation.
-39186835b7757cce1f457d7a64a04875424e1905 # connection history and events
-299063003380caeb30a4e541c4148532774ca002 # DNS cache generations and diagnostic stages
-94428b5a97a278c90ad0cbd5c4d5cd954c3e0232 # XHTTP lifecycle fixes
-e4ab7542e106fa44e8f6ef8d009e460a54e1d51b # dialer identity and chain diagnostics
-53d2f4fc1cb56aaeba947a1a557eeafd48050737 # chain health and adaptive balancing
+3203ac929641fc0ad4c6fbbf2dfa063f600a1830 # connection history and events
+4cf5347ada021a4c4740906d49c256253b93eb63 # DNS cache generations and diagnostic stages
+52a202d79f3aa5043c84ebf68d22206d1f4903ff # XHTTP lifecycle fixes
+1dc8af754d1b5d9654297d3bd649770eba776ecd # dialer identity and chain diagnostics
+c36c2b8364518e6f7e53c17d5d36e60b83165a71 # chain health and adaptive balancing
 
-88b3bc4604b0008ce08a8c5634b8f9ddd573d533 # exact live owner probe source for client adapter
+d6f29e555e63906208d9b5cba098af802126ba24 # exact live owner probe source for client adapter

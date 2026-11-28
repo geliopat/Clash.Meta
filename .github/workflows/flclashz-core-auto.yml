@@ -21,9 +21,14 @@ env:
   GO_VERSION: '1.27.1'
   GOWORK: 'off'
   PATCH_BASE: '0455d0d28c4526937380505153e65a843d8612e8'
-  PATCH_TIP: '88b3bc4604b0008ce08a8c5634b8f9ddd573d533'
+  PATCH_TIP: 'd6f29e555e63906208d9b5cba098af802126ba24'
   REVIEWED_FLCLASH: 'fea29264f541cba170bb8b7dda84697aa1dbcc3b'
-  HOST_SHA: 'ca8354f682baa8920a769a1d4f2d77f29e1b6a7d'
+  HOST_SHA: '03c93c9adf1d847be367f1ecd1f3381d6bb25183'
+  ENGINE_AUDIT_RUN: '46128342651'
+  ENGINE_AUDIT_SHA: '7ef919b16710e7cac7886c8b08460a383e2d3db5'
+  CLIENT_AUDIT_RUN: '46134852523'
+  CLIENT_AUDIT_SHA: '4c8c83eab32fed8609dfef66aa7bad00d1ac669c'
+  AUDITED_VERSION: 'v1.19.34-z.3'
 
 jobs:
   prepare:
@@ -51,44 +56,44 @@ jobs:
         run: |
           set -euo pipefail
           echo "build=false" >> "$GITHUB_OUTPUT"
-          # Keep the immutable z.2 engine/client evidence as a baseline.
-          # A new host additionally needs its own native prepublication check.
-          # Full signed-package client validation follows publication; requiring
-          # it before publication would create a dependency cycle.
-          validation=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46089480949")
-          jq -e 'select(.head_sha == "1bca9b3f76c28bb99f6b273cadce3ba17619f849" and .head_branch == "candidate/core-z2-validation" and .head_repository.full_name == "geliopat/Clash.Meta" and .conclusion == "success") | .id == 46089480949' <<< "$validation" >/dev/null
-          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46089480949/jobs?per_page=100")
-          jq -e '[.jobs[] | select(.conclusion == "success") | .name] | sort == ["race","replay","windows"]' <<< "$jobs" >/dev/null
-          validation=$(gh api "repos/geliopat/FlClashZ/actions/runs/46095132939")
-          jq -e 'select(.head_sha == "43fe7aa22e3c450965f28181c2692c925a7f4b08" and .head_branch == "work/v1.1.5-ui-config" and .head_repository.full_name == "geliopat/FlClashZ" and .conclusion == "success") | .id == 46095132939' <<< "$validation" >/dev/null
-          jobs=$(gh api "repos/geliopat/FlClashZ/actions/runs/46095132939/jobs?per_page=100")
-          jq -e '[.jobs[] | select(.conclusion == "success") | .name] | sort == ["native-chain-api","public_key","windows"]' <<< "$jobs" >/dev/null
-          # The later client-only GoBuilder fix leaves the complete Go host
-          # tree identical to the already smoke-tested immutable release host.
-          for revision in 8640948576d11e707a9306c17ac432ae29a125c4 43fe7aa22e3c450965f28181c2692c925a7f4b08; do
-            root=$(gh api "repos/geliopat/FlClashZ/commits/$revision" --jq .commit.tree.sha)
-            [[ "$(gh api "repos/geliopat/FlClashZ/git/trees/$root" --jq '.tree[] | select(.path == "core") | .sha')" == d883221a21c94770dc0bca3e961826ac9824f76d ]]
-          done
-          # Validate the exact z.3 host source independently of the signed
-          # package (the client still tests the published z.2 at this point).
-          # Never substitute another run or approve failed/cancelled native jobs.
-          host_run=46124897343
-          validation=$(gh api "repos/geliopat/FlClashZ/actions/runs/$host_run")
-          jq -e --arg host "$HOST_SHA" 'select(.head_sha == $host and .head_branch == "work/v1.1.5-ui-config" and .head_repository.full_name == "geliopat/FlClashZ" and .event == "push" and .path == ".github/workflows/validate-independent-core-client.yml") | .id == 46124897343' <<< "$validation" >/dev/null
-          ready=false
-          for attempt in $(seq 1 24); do
-            jobs=$(gh api "repos/geliopat/FlClashZ/actions/runs/$host_run/jobs?per_page=100")
-            if jq -e 'any(.jobs[]; (.name == "native-chain-api" or .name == "public_key") and .status == "completed" and .conclusion != "success")' <<< "$jobs" >/dev/null; then
-              echo '::error::Pinned host validation failed; refusing core publication.'
-              exit 1
+          # Both immutable audit runs must pass in full before a release request.
+          # The client audit uses a public fixture key and never publishes.
+          validation=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ENGINE_AUDIT_RUN")
+          jq -e --arg sha "$ENGINE_AUDIT_SHA" --argjson id "$ENGINE_AUDIT_RUN" 'select(.id == $id and .head_sha == $sha and .head_branch == "candidate/z3-final-engine" and .head_repository.full_name == "geliopat/Clash.Meta" and .event == "push" and .path == ".github/workflows/validate-core-z3-refactor.yml" and .status == "completed" and .conclusion == "success")' <<< "$validation" >/dev/null
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ENGINE_AUDIT_RUN/jobs?per_page=100")
+          jq -e '(.total_count == 6) and ([.jobs[] | select(.status == "completed" and .conclusion == "success") | .name] | sort == ["host-static","native-complete (ubuntu-latest)","native-complete (windows-2022)","race","replay","windows"])' <<< "$jobs" >/dev/null
+          validation=$(gh api "repos/geliopat/FlClashZ/actions/runs/$CLIENT_AUDIT_RUN")
+          jq -e --arg sha "$CLIENT_AUDIT_SHA" --argjson id "$CLIENT_AUDIT_RUN" 'select(.id == $id and .head_sha == $sha and .head_branch == "candidate/z3-final-adapter" and .head_repository.full_name == "geliopat/FlClashZ" and .event == "push" and .path == ".github/workflows/full-z3-client-audit.yml")' <<< "$validation" >/dev/null
+          if ! jq -e '.status == "completed" and .conclusion == "success"' <<< "$validation" >/dev/null; then
+            echo "Pinned full client audit has not passed; no release request." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          jobs=$(gh api "repos/geliopat/FlClashZ/actions/runs/$CLIENT_AUDIT_RUN/jobs?per_page=100")
+          jq -e '(.total_count == 1) and ([.jobs[] | select(.status == "completed" and .conclusion == "success") | .name] == ["windows-client"])' <<< "$jobs" >/dev/null
+          # Bind the evidence to both source revisions, not just a green run.
+          for input in "$ENGINE_AUDIT_SHA" "$CLIENT_AUDIT_SHA"; do
+            if [[ "$input" == "$ENGINE_AUDIT_SHA" ]]; then
+              audit_repo="$GITHUB_REPOSITORY"
+              audit_path=".github/workflows/validate-core-z3-refactor.yml"
+            else
+              audit_repo="geliopat/FlClashZ"
+              audit_path=".github/workflows/full-z3-client-audit.yml"
             fi
-            if jq -e '[.jobs[] | select((.name == "native-chain-api" or .name == "public_key") and .conclusion == "success") | .name] | sort == ["native-chain-api","public_key"]' <<< "$jobs" >/dev/null; then
-              ready=true
-              break
-            fi
-            sleep 30
+            audit=$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/$audit_repo/contents/$audit_path?ref=$input")
+            grep -Fx "  ENGINE_SHA: '$PATCH_TIP'" <<< "$audit"
+            grep -Fx "  HOST_SHA: '$HOST_SHA'" <<< "$audit"
+            grep -Fx "  CORE_VERSION: '$AUDITED_VERSION'" <<< "$audit"
           done
-          [[ "$ready" == true ]] || { echo '::error::Pinned host validation did not finish successfully.'; exit 1; }
+          root=$(gh api "repos/geliopat/FlClashZ/commits/$HOST_SHA" --jq .commit.tree.sha)
+          client_root=$(gh api "repos/geliopat/FlClashZ/commits/$CLIENT_AUDIT_SHA" --jq .commit.tree.sha)
+          for path in core build_config.yaml; do
+            expected=$(gh api "repos/geliopat/FlClashZ/git/trees/$root" --jq ".tree[] | select(.path == \"$path\") | .sha")
+            actual=$(gh api "repos/geliopat/FlClashZ/git/trees/$client_root" --jq ".tree[] | select(.path == \"$path\") | .sha")
+            [[ "$expected" =~ ^[0-9a-f]{40}$ && "$expected" == "$actual" ]]
+          done
+          core_tree=$(gh api "repos/geliopat/FlClashZ/git/trees/$root" --jq '.tree[] | select(.path == "core") | .sha')
+          third_party=$(gh api "repos/geliopat/FlClashZ/git/trees/$core_tree" --jq '.tree[] | select(.path == "third_party") | .sha')
+          [[ "$(gh api "repos/geliopat/FlClashZ/git/trees/$third_party" --jq '.tree[] | select(.path == "mihomo" and .mode == "160000") | .sha')" == "$PATCH_TIP" ]]
           git config user.name "FlClashZ CI"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config core.hooksPath /dev/null
@@ -110,34 +115,17 @@ jobs:
           git fetch --no-tags https://github.com/MetaCubeX/mihomo.git "refs/tags/$tag"
           [[ "$(git rev-parse FETCH_HEAD^{commit})" == "$base" ]]
           git merge-base --is-ancestor "$PATCH_BASE" "$base"
-          if [[ -z "$HOST_SHA" ]]; then
-            echo "Mirrors verified. Set FLCLASHZ_AUTO_CORE_HOST_SHA after the core adapter is reviewed; no build or publication yet." >> "$GITHUB_STEP_SUMMARY"
+          # A new upstream revision needs a new engine/host/client audit.
+          if [[ "$base" != "$PATCH_BASE" || "$tag" != "${AUDITED_VERSION%-z.*}" ]]; then
+            echo "::warning::New upstream input is not covered by the pinned audit. Review and re-pin before release."
             exit 0
           fi
-          [[ "$HOST_SHA" =~ ^[0-9a-f]{40}$ ]]
-          series=$(sha256sum tools/flclashz-core-patches.txt | cut -d' ' -f1)
-          candidate="candidate/auto-$base-$series"
-          # Replay only reviewed patches, even when the official tag is unchanged.
           python tools/replay-flclashz-core.py --tag "$tag" --upstream-sha "$base" \
-            --branch "$candidate" --worktree "$RUNNER_TEMP/core-candidate" \
+            --branch "candidate/auto-audited-$PATCH_TIP" --worktree "$RUNNER_TEMP/core-candidate" \
             --old-base "$PATCH_BASE" --old-tip "$PATCH_TIP"
-          engine=$(git -C "$RUNNER_TEMP/core-candidate" rev-parse HEAD)
-          tree=$(git -C "$RUNNER_TEMP/core-candidate" rev-parse HEAD^{tree})
-          if [[ "$base" == "$PATCH_BASE" ]]; then
-            # Replaying the identical upstream must reproduce the reviewed
-            # source tree; the one documentation-only commit is not a patch.
-            git diff --exit-code "$PATCH_TIP" "$engine" -- . ':!docs/flclashz-patch-stack.md'
-            engine="$PATCH_TIP"
-          elif git ls-remote --exit-code --heads origin "refs/heads/$candidate" > "$RUNNER_TEMP/existing-ref"; then
-            git fetch --no-tags origin "refs/heads/$candidate"
-            engine=$(git rev-parse FETCH_HEAD^{commit})
-            git merge-base --is-ancestor "$base" "$engine"
-            [[ "$(git rev-parse "$engine^{tree}")" == "$tree" ]]
-          else
-            status=$?
-            [[ "$status" == 2 ]]
-            git push origin "$engine:refs/heads/$candidate"
-          fi
+          replayed=$(git -C "$RUNNER_TEMP/core-candidate" rev-parse HEAD)
+          git diff --exit-code "$PATCH_TIP" "$replayed" -- . ':!docs/flclashz-patch-stack.md'
+          engine="$PATCH_TIP"
           # Never publish the same engine/host twice. Reserve a version above
           # all existing core tags, including the manual release workflow.
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name | startswith("flclashz-core-v")) | .tag_name' > "$RUNNER_TEMP/core-tags"
@@ -174,6 +162,7 @@ jobs:
           print(f"{sys.argv[1]}-z.{n+1}")
           PY
           )
+          [[ "$version" == "$AUDITED_VERSION" ]] || { echo '::error::Computed version differs from audited version.'; exit 1; }
           printf 'engine=%s\nhost=%s\nversion=%s\nbuild=true\n' "$engine" "$HOST_SHA" "$version" >> "$GITHUB_OUTPUT"
           printf 'Candidate: %s\nAdapter: %s\nVersion: %s\n' "$engine" "$HOST_SHA" "$version" >> "$GITHUB_STEP_SUMMARY"
 
@@ -209,6 +198,7 @@ jobs:
         working-directory: host
         run: |
           if ((git rev-parse HEAD).Trim() -cne $env:HOST_SHA) { throw 'Host revision mismatch' }
+          if ((git rev-parse HEAD:core/third_party/mihomo).Trim() -cne $env:ENGINE_SHA) { throw 'Host gitlink mismatch' }
           if ((git -C core/third_party/mihomo rev-parse HEAD).Trim() -cne $env:ENGINE_SHA) { throw 'Engine revision mismatch' }
           $cfg = Get-Content build_config.yaml -Raw
           if ($cfg -notmatch '(?m)^tags: with_gvisor\s*$' -or $cfg -notmatch '(?m)^go_ldflags: "-w -s"\s*$') { throw 'Review changed build flags' }
