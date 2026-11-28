@@ -23,7 +23,7 @@ env:
   PATCH_BASE: '0455d0d28c4526937380505153e65a843d8612e8'
   PATCH_TIP: '88b3bc4604b0008ce08a8c5634b8f9ddd573d533'
   REVIEWED_FLCLASH: 'fea29264f541cba170bb8b7dda84697aa1dbcc3b'
-  HOST_SHA: '8640948576d11e707a9306c17ac432ae29a125c4'
+  HOST_SHA: 'ca8354f682baa8920a769a1d4f2d77f29e1b6a7d'
 
 jobs:
   prepare:
@@ -51,8 +51,10 @@ jobs:
         run: |
           set -euo pipefail
           echo "build=false" >> "$GITHUB_OUTPUT"
-          # Both exact immutable candidate builds must be green. No override
-          # variable may substitute another host revision for this review.
+          # Keep the immutable z.2 engine/client evidence as a baseline.
+          # A new host additionally needs its own native prepublication check.
+          # Full signed-package client validation follows publication; requiring
+          # it before publication would create a dependency cycle.
           validation=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46089480949")
           jq -e 'select(.head_sha == "1bca9b3f76c28bb99f6b273cadce3ba17619f849" and .head_branch == "candidate/core-z2-validation" and .head_repository.full_name == "geliopat/Clash.Meta" and .conclusion == "success") | .id == 46089480949' <<< "$validation" >/dev/null
           jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46089480949/jobs?per_page=100")
@@ -67,6 +69,26 @@ jobs:
             root=$(gh api "repos/geliopat/FlClashZ/commits/$revision" --jq .commit.tree.sha)
             [[ "$(gh api "repos/geliopat/FlClashZ/git/trees/$root" --jq '.tree[] | select(.path == "core") | .sha')" == d883221a21c94770dc0bca3e961826ac9824f76d ]]
           done
+          # Validate the exact z.3 host source independently of the signed
+          # package (the client still tests the published z.2 at this point).
+          # Never substitute another run or approve failed/cancelled native jobs.
+          host_run=46124897343
+          validation=$(gh api "repos/geliopat/FlClashZ/actions/runs/$host_run")
+          jq -e --arg host "$HOST_SHA" 'select(.head_sha == $host and .head_branch == "work/v1.1.5-ui-config" and .head_repository.full_name == "geliopat/FlClashZ" and .event == "push" and .path == ".github/workflows/validate-independent-core-client.yml") | .id == 46124897343' <<< "$validation" >/dev/null
+          ready=false
+          for attempt in $(seq 1 24); do
+            jobs=$(gh api "repos/geliopat/FlClashZ/actions/runs/$host_run/jobs?per_page=100")
+            if jq -e 'any(.jobs[]; (.name == "native-chain-api" or .name == "public_key") and .status == "completed" and .conclusion != "success")' <<< "$jobs" >/dev/null; then
+              echo '::error::Pinned host validation failed; refusing core publication.'
+              exit 1
+            fi
+            if jq -e '[.jobs[] | select((.name == "native-chain-api" or .name == "public_key") and .conclusion == "success") | .name] | sort == ["native-chain-api","public_key"]' <<< "$jobs" >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 30
+          done
+          [[ "$ready" == true ]] || { echo '::error::Pinned host validation did not finish successfully.'; exit 1; }
           git config user.name "FlClashZ CI"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config core.hooksPath /dev/null

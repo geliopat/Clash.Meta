@@ -60,6 +60,10 @@ try {
   foreach ($required in @('closed-flow-history-v1','chain-diagnostics-v1','dns-stages-v1','core-identity-v1','adaptive-balance-v1','chain-health-v1')) {
     if ($capabilities -cnotcontains $required) { throw "Missing live capability: $required" }
   }
+  # The z.3 adapter must advertise the atomic Windows profile contract.
+  if ($capabilities -cnotcontains 'atomic-profile-apply-v1') { throw 'Missing atomic Windows profile capability' }
+  $started = Invoke-Core 'startListener'
+  if ($started -ne $false) { throw 'Core started listeners without an accepted profile' }
   $settings = Invoke-Core 'setEngineDiagnostics' @{closedFlowCapacity=8; chainDiagnostics=$true}
   if ($settings.closedFlowCapacity -ne 8 -or !$settings.chainDiagnostics) { throw 'Native settings not applied' }
   $snapshot = Invoke-Core 'getEngineDiagnostics'
