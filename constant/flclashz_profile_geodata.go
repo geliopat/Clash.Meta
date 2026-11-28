@@ -191,6 +191,12 @@ func (p *path) activeGeoDataPath(kind GeoDataKind) string {
 	return file
 }
 
+// ProfileGeoDataConfigured reports whether this process has frozen a profile
+// scope, including profiles that inherit every original resource.
+func ProfileGeoDataConfigured() bool {
+	return Path.geoProfile.Load() != nil
+}
+
 // ProfileGeoDataPath reports only private resources, never shared fallbacks.
 // The host uses this to restrict profile-specific update requests.
 func ProfileGeoDataPath(kind GeoDataKind) (string, bool) {
