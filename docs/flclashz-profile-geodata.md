@@ -32,8 +32,12 @@ wired yet. The existing 22-patch engine tip remains untouched.
   Windows mapped-file staging and apply the change safely.
 - Profile information supports individual updates and update-all for its
   private geodata and HTTP external proxy/rule providers. Manual and scheduled
-  subscription refreshes also refresh these resources, even for inactive
-  profiles, without changing the active profile or its routes. File-only
+  subscription refreshes also refresh these resources only for the applied
+  active profile. An inactive profile may refresh its subscription metadata
+  and YAML, but its own resources are not downloaded until it is selected
+  and applied. At start and selection, check its resources regardless of
+  the previous check time; coalesce concurrent requests with the existing
+  native timers. Never switch profiles just to download resources. File-only
   providers are not treated as remote downloads. Reuse Mihomo's native
   HTTPVehicle, ETag/hash comparison and Fetcher machinery where possible.
   Conditional GET skips bodies on 304; if the server does not supply usable
@@ -42,6 +46,9 @@ wired yet. The existing 22-patch engine tip remains untouched.
 - The existing host staging, certificate and validation policy remains
   authoritative (especially Windows mmap and .pending files). The automatic
   updater must observe the same profile mode, scope and URL identity.
+  The bounded HTTPVehicle.ReadWithRequest API reuses native ETag/hash
+  handling with host-supplied HTTP/TLS policy, rejecting oversized bodies
+  instead of truncating them. Host integration is still pending.
 - Remaining: host initialization, rollback on failed startup, exact applied
   mode/identity IPC contract, updater and UI wiring, deletion cleanup, native
   loader and Windows lifecycle/integration tests. Do not publish or promote
