@@ -19,6 +19,16 @@ import (
 	C "github.com/metacubex/mihomo/constant"
 )
 
+const (
+	chainProbeLimit = 8
+	chainProbeTimeout = 5 * time.Second
+	chainRoundTimeout = 45 * time.Second
+	chainEvidenceTTL = time.Minute
+	chainEvidenceLimit = 64
+	chainScheduleMin = 10 * time.Second
+	chainScheduleMax = time.Minute
+)
+
 // Chain health is deliberately scoped to one load-balance group instance,
 // TCP server endpoint, and actual member object. No global health changes.
 type chainHealthState struct {
@@ -173,13 +183,33 @@ func (h *chainHealthState) publish(epoch uint64,target chainHealthKey,good,bad [
 	}
 	if h.targets==nil { h.targets=make(map[chainHealthKey]chainVerdict) }
 	for k,v:=range h.targets { if !now.Before(v.expires) { delete(h.targets,k) } }
-	if len(h.targets)>=64 {
+	if len(h.targets)>=chainEvidenceLimit {
 		var oldest chainHealthKey
 		var at time.Time
 		for k,v:=range h.targets { if at.IsZero() || v.expires.Before(at) { oldest,at=k,v.expires } }
 		delete(h.targets,oldest)
 	}
-	h.targets[target]=chainVerdict{expires:now.Add(time.Minute),good:good,bad:bad}
+	h.targets[target]=chainVerdict{expires:now.Add(chainEvidenceTTL),good:good,bad:bad}
+}
+
+// beginProbe owns the active probe slot until the caller returns. Disabling
+// the group cancels the context but does not permit overlapping probes.
+func (h *chainHealthState) beginProbe(parent context.Context) (context.Context, uint64, func(), error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.enabled || h.probing {
+		return nil, 0, nil, errors.New("chain health disabled or probe already running")
+	}
+	ctx, cancel := context.WithCancel(parent)
+	h.probing = true
+	h.probeCancel = cancel
+	return ctx, h.epoch, func() {
+		cancel()
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.probing = false
+		h.probeCancel = nil
+	}, nil
 }
 
 // ProbeChain performs explicitly requested synthetic HTTPS HEAD probes
@@ -199,32 +229,23 @@ func probeChain(lb chainHealthGroup, ctx context.Context, owner C.Proxy, liveDia
 	ownerID,ok:=proxydialer.NamedDialerIdentity(liveDialer,lb.Name())
 	if !ok { return nil,errors.New("live owner must supply its original named dialer") }
 	key:=chainHealthKey{endpoint:target,owner:ownerID}
-	h:=lb.chainState()
-	h.mu.Lock()
-	if !h.enabled || h.probing { h.mu.Unlock(); return nil,errors.New("chain health disabled or probe already running") }
-	h.probing=true
-	ctx, stopProbe := context.WithCancel(ctx)
-	h.probeCancel = stopProbe
-	epoch:=h.epoch
-	h.mu.Unlock()
-	defer func(){
-		stopProbe()
-		h.mu.Lock()
-		h.probing=false
-		h.probeCancel=nil
-		h.mu.Unlock()
-	}()
+	h := lb.chainState()
+	ctx, epoch, stopProbe, err := h.beginProbe(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer stopProbe()
 	var results []ChainProbeResult
 	var good,bad []C.Proxy
 	var owned []C.Proxy
 	for _,member:=range lb.GetProxies(false) {
-		if len(results)>=8 || ctx.Err()!=nil { break }
+		if len(results)>=chainProbeLimit || ctx.Err()!=nil { break }
 		if !chainEligible(member) || sameChainMember(member,owner) || !member.AliveForTestUrl(lb.chainTestURL()) { continue }
 		// A separate owner instance per member avoids seeding the live owner's
 		// XHTTP/mux pool with a transport pinned for diagnostics. The caller
 		// must create a fresh, independently owned adapter from the same config.
 		pin:=&chainProbePin{group:lb,target:target,member:member}
-		probeCtx,cancel:=context.WithTimeout(context.WithValue(ctx,chainProbeKey{},pin),5*time.Second)
+		probeCtx,cancel:=context.WithTimeout(context.WithValue(ctx,chainProbeKey{},pin),chainProbeTimeout)
 		probeOwner, err := newProbeOwner(func(base C.Dialer) C.Dialer {
 			return scopedChainProbeDialer{base:base,pin:pin,lifetime:probeCtx}
 		})
@@ -267,11 +288,11 @@ func probeChainHTTPS(ctx context.Context,owner C.Proxy,u *url.URL,expected uint1
 			return owner.DialContext(ctx,m)
 		},
 		TLSClientConfig:tlsConfig,
-		TLSHandshakeTimeout:5*time.Second,
+		TLSHandshakeTimeout:chainProbeTimeout,
 		DisableKeepAlives:true,
 	}
 	defer transport.CloseIdleConnections()
-	client:=&http.Client{Transport:transport,Timeout:5*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+	client:=&http.Client{Transport:transport,Timeout:chainProbeTimeout,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
 	req,err:=http.NewRequestWithContext(ctx,http.MethodHead,u.String(),nil)
 	if err!=nil{return err}
 	resp,err:=client.Do(req)

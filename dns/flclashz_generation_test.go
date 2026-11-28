@@ -49,3 +49,23 @@ func TestNetworkGenerationRejectsInflightCacheWrite(t *testing.T) {
 		t.Fatal("current generation failed to cache answer")
 	}
 }
+
+func TestNetworkGenerationResetAndCommit(t *testing.T) {
+	var generation cacheGeneration
+	old := generation.snapshot()
+	value := 0
+	generation.commit(old, func() { value = 1 })
+	generation.reset(func() { value = 0 })
+	generation.commit(old, func() { value = 2 })
+	if value != 0 {
+		t.Fatal("old generation wrote after reset")
+	}
+	current := generation.snapshot()
+	if current != old+1 {
+		t.Fatalf("generation = %d, want %d", current, old+1)
+	}
+	generation.commit(current, func() { value = 3 })
+	if value != 3 {
+		t.Fatal("current generation could not write")
+	}
+}

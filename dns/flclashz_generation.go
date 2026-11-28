@@ -26,14 +26,20 @@ func (g *cacheGeneration) commit(epoch uint64, write func()) {
 	}
 }
 
-func (r *Resolver) clearNetworkCache() {
-	g := &r.networkGeneration
+// reset advances the generation and clears its state in one critical section.
+func (g *cacheGeneration) reset(clear func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.value++
-	if r.cache != nil {
-		r.cache.Clear()
-	}
+	clear()
+}
+
+func (r *Resolver) clearNetworkCache() {
+	r.networkGeneration.reset(func() {
+		if r.cache != nil {
+			r.cache.Clear()
+		}
+	})
 }
 
 func generationQueryKey(epoch uint64, question string) string {
