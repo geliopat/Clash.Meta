@@ -57,10 +57,16 @@ jobs:
           jq -e 'select(.head_sha == "1bca9b3f76c28bb99f6b273cadce3ba17619f849" and .head_branch == "candidate/core-z2-validation" and .head_repository.full_name == "geliopat/Clash.Meta" and .conclusion == "success") | .id == 46089480949' <<< "$validation" >/dev/null
           jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46089480949/jobs?per_page=100")
           jq -e '[.jobs[] | select(.conclusion == "success") | .name] | sort == ["race","replay","windows"]' <<< "$jobs" >/dev/null
-          validation=$(gh api "repos/geliopat/FlClashZ/actions/runs/46089395245")
-          jq -e 'select(.head_sha == "8640948576d11e707a9306c17ac432ae29a125c4" and .head_branch == "work/v1.1.5-ui-config" and .head_repository.full_name == "geliopat/FlClashZ" and .conclusion == "success") | .id == 46089395245' <<< "$validation" >/dev/null
-          jobs=$(gh api "repos/geliopat/FlClashZ/actions/runs/46089395245/jobs?per_page=100")
+          validation=$(gh api "repos/geliopat/FlClashZ/actions/runs/46091111150")
+          jq -e 'select(.head_sha == "dc8f1b7d973a0160c2cf5b88dd86c3fd1aa969c7" and .head_branch == "work/v1.1.5-ui-config" and .head_repository.full_name == "geliopat/FlClashZ" and .conclusion == "success") | .id == 46091111150' <<< "$validation" >/dev/null
+          jobs=$(gh api "repos/geliopat/FlClashZ/actions/runs/46091111150/jobs?per_page=100")
           jq -e '[.jobs[] | select(.conclusion == "success") | .name] | sort == ["native-chain-api","public_key","windows"]' <<< "$jobs" >/dev/null
+          # The later client-only GoBuilder fix leaves the complete Go host
+          # tree identical to the already smoke-tested immutable release host.
+          for revision in 8640948576d11e707a9306c17ac432ae29a125c4 dc8f1b7d973a0160c2cf5b88dd86c3fd1aa969c7; do
+            root=$(gh api "repos/geliopat/FlClashZ/commits/$revision" --jq .commit.tree.sha)
+            [[ "$(gh api "repos/geliopat/FlClashZ/git/trees/$root" --jq '.tree[] | select(.path == "core") | .sha')" == d883221a21c94770dc0bca3e961826ac9824f76d ]]
+          done
           git config user.name "FlClashZ CI"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config core.hooksPath /dev/null
