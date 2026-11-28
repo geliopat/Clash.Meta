@@ -31,15 +31,12 @@ func ClearAll() {
 			continue
 		}
 		visited[r] = struct{}{}
-		if r.cache != nil {
-			r.cache.Clear()
-		}
+		r.clearNetworkCache()
 		for _, c := range r.clients() {
 			resetClientOnce(c, reset)
 		}
 		pending = append(pending, r.defaultResolver)
 	}
-	answeredBy.Clear()
 }
 
 // A policy type added upstream needs a case here, or its clients keep their
