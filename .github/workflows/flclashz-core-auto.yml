@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       client_audit_run:
-        description: Successful manual full-z3-client-audit run ID
+        description: Successful manual z3 core integration or full client validation run ID
         required: true
         type: string
 
@@ -50,7 +50,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "build=false" >> "$GITHUB_OUTPUT"
-          # Both immutable audit runs must pass in full before a release request.
+          # The native audit and current client integration must pass before a release request.
           # The client audit uses a public fixture key and never publishes.
           validation=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ENGINE_AUDIT_RUN")
           jq -e --arg sha "$ENGINE_AUDIT_SHA" --argjson id "$ENGINE_AUDIT_RUN" 'select(.id == $id and .head_sha == $sha and .head_branch == "candidate/z3-final-engine" and .head_repository.full_name == "geliopat/Clash.Meta" and .event == "push" and .path == ".github/workflows/validate-core-z3-refactor.yml" and .status == "completed" and .conclusion == "success")' <<< "$validation" >/dev/null
@@ -67,6 +67,12 @@ jobs:
           fi
           jobs=$(gh api "repos/geliopat/FlClashZ/actions/runs/$CLIENT_AUDIT_RUN/jobs?per_page=100")
           jq -e '(.total_count == 1) and ([.jobs[] | select(.status == "completed" and .conclusion == "success") | .name] == ["windows-client"])' <<< "$jobs" >/dev/null
+          # A successful job must have actually run all core integration gates.
+          jq -e '
+            .jobs[0].steps as $steps |
+            (["Build exact reviewed candidate","Verify live IPC on the exact binary to be staged","Sign isolated fixture (public test key only)","Full Go adapter suite","Full Rust Helper and Zapret tests","Privileged staging, tamper rejection and live IPC","Analyze all Dart sources"] - [$steps[] | select(.conclusion == "success") | .name] | length == 0)
+            and ([$steps[] | select(.conclusion == "success" and (.name == "Core integration Flutter suite" or .name == "Full Flutter test suite"))] | length == 1)
+          ' <<< "$jobs" >/dev/null
           # Bind the evidence to both source revisions, not just a green run.
           for input in "$ENGINE_AUDIT_SHA" "$CLIENT_AUDIT_SHA"; do
             if [[ "$input" == "$ENGINE_AUDIT_SHA" ]]; then
