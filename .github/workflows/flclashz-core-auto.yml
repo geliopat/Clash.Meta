@@ -1,15 +1,11 @@
-name: FlClashZ automatic Windows core
+name: FlClashZ reviewed Windows core release request
 on:
-  push:
-    branches: [FlClashZ]
-    paths:
-      - '.github/workflows/flclashz-core-auto.yml'
-      - 'tools/replay-flclashz-core.py'
-      - 'tools/flclashz-core-patches.txt'
-      - 'tools/test-core-ipc.ps1'
-  schedule:
-    - cron: '23 4 * * *'
   workflow_dispatch:
+    inputs:
+      client_audit_run:
+        description: Successful manual full-z3-client-audit run ID
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -22,12 +18,10 @@ env:
   GOWORK: 'off'
   PATCH_BASE: '0455d0d28c4526937380505153e65a843d8612e8'
   PATCH_TIP: 'd6f29e555e63906208d9b5cba098af802126ba24'
-  REVIEWED_FLCLASH: 'fea29264f541cba170bb8b7dda84697aa1dbcc3b'
   HOST_SHA: '03c93c9adf1d847be367f1ecd1f3381d6bb25183'
   ENGINE_AUDIT_RUN: '46128342651'
   ENGINE_AUDIT_SHA: '7ef919b16710e7cac7886c8b08460a383e2d3db5'
-  CLIENT_AUDIT_RUN: '46134852523'
-  CLIENT_AUDIT_SHA: '4c8c83eab32fed8609dfef66aa7bad00d1ac669c'
+  CLIENT_AUDIT_RUN: ${{ inputs.client_audit_run }}
   AUDITED_VERSION: 'v1.19.34-z.3'
 
 jobs:
@@ -36,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
-      contents: write
+      contents: read
       actions: read
     outputs:
       build: ${{ steps.prepare.outputs.build }}
@@ -48,7 +42,7 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ github.sha }}
-      - name: Sync upstream mirrors and prepare immutable candidate
+      - name: Verify approved client run and prepare immutable candidate
         id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
@@ -62,11 +56,14 @@ jobs:
           jq -e --arg sha "$ENGINE_AUDIT_SHA" --argjson id "$ENGINE_AUDIT_RUN" 'select(.id == $id and .head_sha == $sha and .head_branch == "candidate/z3-final-engine" and .head_repository.full_name == "geliopat/Clash.Meta" and .event == "push" and .path == ".github/workflows/validate-core-z3-refactor.yml" and .status == "completed" and .conclusion == "success")' <<< "$validation" >/dev/null
           jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ENGINE_AUDIT_RUN/jobs?per_page=100")
           jq -e '(.total_count == 6) and ([.jobs[] | select(.status == "completed" and .conclusion == "success") | .name] | sort == ["host-static","native-complete (ubuntu-latest)","native-complete (windows-2022)","race","replay","windows"])' <<< "$jobs" >/dev/null
+          [[ "$CLIENT_AUDIT_RUN" =~ ^[1-9][0-9]*$ ]]
+          CLIENT_AUDIT_SHA=$(gh api "repos/geliopat/FlClashZ/branches/candidate/z3-final-adapter" --jq .commit.sha)
+          [[ "$CLIENT_AUDIT_SHA" =~ ^[0-9a-f]{40}$ ]]
           validation=$(gh api "repos/geliopat/FlClashZ/actions/runs/$CLIENT_AUDIT_RUN")
-          jq -e --arg sha "$CLIENT_AUDIT_SHA" --argjson id "$CLIENT_AUDIT_RUN" 'select(.id == $id and .head_sha == $sha and .head_branch == "candidate/z3-final-adapter" and .head_repository.full_name == "geliopat/FlClashZ" and .event == "push" and .path == ".github/workflows/full-z3-client-audit.yml")' <<< "$validation" >/dev/null
+          jq -e --arg sha "$CLIENT_AUDIT_SHA" --argjson id "$CLIENT_AUDIT_RUN" 'select(.id == $id and .head_sha == $sha and .head_branch == "candidate/z3-final-adapter" and .head_repository.full_name == "geliopat/FlClashZ" and .event == "workflow_dispatch" and .path == ".github/workflows/full-z3-client-audit.yml")' <<< "$validation" >/dev/null
           if ! jq -e '.status == "completed" and .conclusion == "success"' <<< "$validation" >/dev/null; then
-            echo "Pinned full client audit has not passed; no release request." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            echo '::error::Current client validation has not passed; no release request.'
+            exit 1
           fi
           jobs=$(gh api "repos/geliopat/FlClashZ/actions/runs/$CLIENT_AUDIT_RUN/jobs?per_page=100")
           jq -e '(.total_count == 1) and ([.jobs[] | select(.status == "completed" and .conclusion == "success") | .name] == ["windows-client"])' <<< "$jobs" >/dev/null
@@ -94,32 +91,12 @@ jobs:
           core_tree=$(gh api "repos/geliopat/FlClashZ/git/trees/$root" --jq '.tree[] | select(.path == "core") | .sha')
           third_party=$(gh api "repos/geliopat/FlClashZ/git/trees/$core_tree" --jq '.tree[] | select(.path == "third_party") | .sha')
           [[ "$(gh api "repos/geliopat/FlClashZ/git/trees/$third_party" --jq '.tree[] | select(.path == "mihomo" and .mode == "160000") | .sha')" == "$PATCH_TIP" ]]
-          git config user.name "FlClashZ CI"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git config core.hooksPath /dev/null
-          git fetch --no-tags https://github.com/MetaCubeX/mihomo.git refs/heads/main
-          main=$(git rev-parse FETCH_HEAD^{commit})
-          git push origin "$main:refs/heads/main"
-          git fetch --no-tags https://github.com/chen08209/Clash.Meta.git refs/heads/FlClash
-          flclash=$(git rev-parse FETCH_HEAD^{commit})
-          git push origin "$flclash:refs/heads/FlClash"
-          # New FlClash patches are not trusted or imported without review.
-          if [[ "$flclash" != "$REVIEWED_FLCLASH" ]]; then
-            echo "::error::FlClash changed. Review its new patches and update the reviewed patch series/pin before publishing."
-            exit 1
-          fi
-          report=$(python tools/check-mihomo-upstream.py)
-          printf '%s\n' "$report"
-          read -r tag base < <(printf '%s\n' "$report" | awk '/Reviewed candidate input:/ {print $5, $7}')
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$base" =~ ^[0-9a-f]{40}$ ]]
+          # No upstream synchronization or new source selection during release.
+          tag="${AUDITED_VERSION%-z.*}"
+          base="$PATCH_BASE"
           git fetch --no-tags https://github.com/MetaCubeX/mihomo.git "refs/tags/$tag"
           [[ "$(git rev-parse FETCH_HEAD^{commit})" == "$base" ]]
-          git merge-base --is-ancestor "$PATCH_BASE" "$base"
-          # A new upstream revision needs a new engine/host/client audit.
-          if [[ "$base" != "$PATCH_BASE" || "$tag" != "${AUDITED_VERSION%-z.*}" ]]; then
-            echo "::warning::New upstream input is not covered by the pinned audit. Review and re-pin before release."
-            exit 0
-          fi
+          git merge-base --is-ancestor "$base" "$PATCH_TIP"
           python tools/replay-flclashz-core.py --tag "$tag" --upstream-sha "$base" \
             --branch "candidate/auto-audited-$PATCH_TIP" --worktree "$RUNNER_TEMP/core-candidate" \
             --old-base "$PATCH_BASE" --old-tip "$PATCH_TIP"
