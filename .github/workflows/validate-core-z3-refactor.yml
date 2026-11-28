@@ -1,0 +1,166 @@
+name: Audit integrated 22-patch z3 core (no publication)
+on:
+  push:
+    branches: [candidate/z3-audited-engine]
+  workflow_dispatch:
+concurrency:
+  group: z3-integrated-core-audit
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  ENGINE_SHA: 'b037650cf1e18b5c0ab190f19a8480ae6f8c635b'
+  HOST_SHA: '20246efe1d03b2599cc986f0b52204928b364434'
+  CORE_VERSION: 'v1.19.34-z.3'
+  GOWORK: 'off'
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reapply all 22 patches from official upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "FlClashZ CI"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python tools/replay-flclashz-core.py --tag v1.19.34 --upstream-sha 0455d0d28c4526937380505153e65a843d8612e8 --branch candidate/z3-audit-replayed --worktree "$RUNNER_TEMP/replayed" --old-base 0455d0d28c4526937380505153e65a843d8612e8 --old-tip "$ENGINE_SHA"
+          git diff --exit-code "$ENGINE_SHA" "$(git -C "$RUNNER_TEMP/replayed" rev-parse HEAD)" -- . ':!docs/flclashz-patch-stack.md'
+  windows:
+    needs: replay
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: validation
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: geliopat/FlClashZ
+          ref: ${{ env.HOST_SHA }}
+          path: host
+          persist-credentials: false
+          submodules: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.ENGINE_SHA }}
+          path: host/core/third_party/mihomo
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: host/core/go.sum
+      - name: Verify exact adapter and engine gitlink
+        working-directory: host
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -cne $env:HOST_SHA) { throw 'Host mismatch' }
+          if ((git rev-parse HEAD:core/third_party/mihomo).Trim() -cne $env:ENGINE_SHA) { throw 'Host gitlink mismatch' }
+          if ((git -C core/third_party/mihomo rev-parse HEAD).Trim() -cne $env:ENGINE_SHA) { throw 'Native checkout mismatch' }
+      - name: Test host and native modules
+        working-directory: host/core
+        shell: pwsh
+        run: |
+          go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m ./... github.com/metacubex/mihomo/adapter github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/adapter/provider github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/dns github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp
+          if ($LASTEXITCODE -ne 0) { throw 'Go tests failed' }
+      - name: Build and verify actual executable and live IPC
+        working-directory: host/core
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:GITHUB_WORKSPACE 'core-dist'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $exe = Join-Path $out 'FlClashCore.exe'
+          $flags = "-w -s -X github.com/metacubex/mihomo/constant.Version=v1.19.34 -X main.releaseVersion=$env:CORE_VERSION -X main.engineRevision=$env:ENGINE_SHA -X main.hostRevision=$env:HOST_SHA"
+          go build -mod=readonly -trimpath -tags with_gvisor "-ldflags=$flags" -o $exe ./cmd/core
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          $raw = & $exe --core-info
+          if ($LASTEXITCODE -ne 0) { throw 'Core info failed' }
+          $info = $raw | ConvertFrom-Json
+          if ($info.product -cne 'FlClashZ-core' -or $info.version -cne $env:CORE_VERSION -or $info.engineRevision -cne $env:ENGINE_SHA -or $info.hostRevision -cne $env:HOST_SHA -or $info.ipcRevision -ne 1 -or $info.os -cne 'windows' -or $info.arch -cne 'amd64') { throw 'Incompatible core info' }
+          $raw | Set-Content -Encoding utf8NoBOM (Join-Path $out 'core-info.json')
+          & (Join-Path $env:GITHUB_WORKSPACE 'validation/tools/test-core-ipc.ps1') -Exe $exe -Version $env:CORE_VERSION -Engine $env:ENGINE_SHA -HostRevision $env:HOST_SHA
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: z3-integrated-audit-only
+          path: core-dist/
+          if-no-files-found: error
+  race:
+    needs: replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: geliopat/FlClashZ
+          ref: ${{ env.HOST_SHA }}
+          path: host
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.ENGINE_SHA }}
+          path: host/core/third_party/mihomo
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: host/core/go.sum
+      - name: Check native and host diagnostic races
+        working-directory: host/core
+        run: go test -mod=readonly -race -count=1 -tags with_gvisor -timeout 10m -run '^(TestClosedFlow|TestExpiredBusyTransport|TestChain|TestXHTTPDial|TestXHTTPConn|TestAdaptiveDelayScore|TestNetworkGeneration|TestDNSStages|TestNativeDiagnostics|TestProfileProbeSettings|TestWindowsRejectedConfig|TestWindowsColdStart|TestStartingTheListeners)' . github.com/metacubex/mihomo/adapter github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/dns
+
+  native-complete:
+    needs: replay
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.ENGINE_SHA }}
+          path: engine
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: engine/go.sum
+      - name: Complete native module suite (no package or test filter)
+        working-directory: engine
+        run: go test -mod=readonly -count=1 -tags with_gvisor -timeout 15m ./...
+      - name: Static Go analysis across native module
+        working-directory: engine
+        run: go vet -mod=readonly -tags with_gvisor ./...
+  host-static:
+    needs: replay
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: geliopat/FlClashZ
+          ref: ${{ env.HOST_SHA }}
+          path: host
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: host/core/go.sum
+      - name: Static Go analysis across host adapter
+        working-directory: host/core
+        run: go vet -mod=readonly -tags with_gvisor ./...
