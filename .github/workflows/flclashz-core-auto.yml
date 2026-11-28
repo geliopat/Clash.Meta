@@ -57,7 +57,7 @@ jobs:
           jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ENGINE_AUDIT_RUN/jobs?per_page=100")
           jq -e '(.total_count == 6) and ([.jobs[] | select(.status == "completed" and .conclusion == "success") | .name] | sort == ["host-static","native-complete (ubuntu-latest)","native-complete (windows-2022)","race","replay","windows"])' <<< "$jobs" >/dev/null
           [[ "$CLIENT_AUDIT_RUN" =~ ^[1-9][0-9]*$ ]]
-          CLIENT_AUDIT_SHA=$(gh api "repos/geliopat/FlClashZ/branches/candidate/z3-final-adapter" --jq .commit.sha)
+          CLIENT_AUDIT_SHA=$(gh api "repos/geliopat/FlClashZ/branches/candidate%2Fz3-final-adapter" --jq .commit.sha)
           [[ "$CLIENT_AUDIT_SHA" =~ ^[0-9a-f]{40}$ ]]
           validation=$(gh api "repos/geliopat/FlClashZ/actions/runs/$CLIENT_AUDIT_RUN")
           jq -e --arg sha "$CLIENT_AUDIT_SHA" --argjson id "$CLIENT_AUDIT_RUN" 'select(.id == $id and .head_sha == $sha and .head_branch == "candidate/z3-final-adapter" and .head_repository.full_name == "geliopat/FlClashZ" and .event == "workflow_dispatch" and .path == ".github/workflows/full-z3-client-audit.yml")' <<< "$validation" >/dev/null
@@ -92,6 +92,10 @@ jobs:
           third_party=$(gh api "repos/geliopat/FlClashZ/git/trees/$core_tree" --jq '.tree[] | select(.path == "third_party") | .sha')
           [[ "$(gh api "repos/geliopat/FlClashZ/git/trees/$third_party" --jq '.tree[] | select(.path == "mihomo" and .mode == "160000") | .sha')" == "$PATCH_TIP" ]]
           # No upstream synchronization or new source selection during release.
+          # Local patch replay creates commits but never pushes.
+          git config user.name "FlClashZ CI"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config core.hooksPath /dev/null
           tag="${AUDITED_VERSION%-z.*}"
           base="$PATCH_BASE"
           git fetch --no-tags https://github.com/MetaCubeX/mihomo.git "refs/tags/$tag"
