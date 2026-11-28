@@ -7,7 +7,7 @@ permissions:
   contents: read
 env:
   ENGINE_SHA: '3e8de1205af9e4fb7cb6a1d56f8bd36b4ada5d67'
-  HOST_SHA: 'ca8354f682baa8920a769a1d4f2d77f29e1b6a7d'
+  HOST_SHA: 'e57f5bdcff7c7a9df4df0f22957da4073f2b6249'
   CORE_VERSION: 'v1.19.34-z.3'
   GOWORK: 'off'
 jobs:
@@ -54,6 +54,13 @@ jobs:
         with:
           go-version: '1.27.1'
           cache-dependency-path: host/core/go.sum
+      - name: Verify exact adapter and engine gitlink
+        working-directory: host
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -cne $env:HOST_SHA) { throw 'Host mismatch' }
+          if ((git rev-parse HEAD:core/third_party/mihomo).Trim() -cne $env:ENGINE_SHA) { throw 'Host gitlink mismatch' }
+          if ((git -C core/third_party/mihomo rev-parse HEAD).Trim() -cne $env:ENGINE_SHA) { throw 'Native checkout mismatch' }
       - name: Test host and native modules
         working-directory: host/core
         shell: pwsh
@@ -105,4 +112,4 @@ jobs:
           cache-dependency-path: host/core/go.sum
       - name: Check native and host diagnostic races
         working-directory: host/core
-        run: go test -mod=readonly -race -count=1 -tags with_gvisor -timeout 10m -run '^(TestClosedFlow|TestExpiredBusyTransport|TestChain|TestXHTTPDial|TestXHTTPConn|TestAdaptiveDelayScore|TestNetworkGeneration|TestDNSStages|TestNativeDiagnostics)' . github.com/metacubex/mihomo/adapter github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/dns
+        run: go test -mod=readonly -race -count=1 -tags with_gvisor -timeout 10m -run '^(TestClosedFlow|TestExpiredBusyTransport|TestChain|TestXHTTPDial|TestXHTTPConn|TestAdaptiveDelayScore|TestNetworkGeneration|TestDNSStages|TestNativeDiagnostics|TestProfileProbeSettings|TestWindowsRejectedConfig|TestWindowsColdStart|TestStartingTheListeners)' . github.com/metacubex/mihomo/adapter github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/dns
