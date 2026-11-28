@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/constant/features"
@@ -56,6 +58,8 @@ type path struct {
 	configFile      string
 	allowUnsafePath bool
 	safePaths       []string
+	geoProfileMu    sync.Mutex
+	geoProfile      atomic.Pointer[profileGeoData]
 }
 
 // SetHomeDir is used to set the configuration path
@@ -124,6 +128,9 @@ func (p *path) GetPathByHash(prefix, name string) string {
 }
 
 func (p *path) MMDB() string {
+	if file, ok := p.profileGeoDataPath(GeoDataMMDB); ok {
+		return file
+	}
 	files, err := os.ReadDir(p.homeDir)
 	if err != nil {
 		return ""
@@ -145,6 +152,9 @@ func (p *path) MMDB() string {
 }
 
 func (p *path) ASN() string {
+	if file, ok := p.profileGeoDataPath(GeoDataASN); ok {
+		return file
+	}
 	files, err := os.ReadDir(p.homeDir)
 	if err != nil {
 		return ""
@@ -191,6 +201,9 @@ func (p *path) Cache() string {
 }
 
 func (p *path) GeoIP() string {
+	if file, ok := p.profileGeoDataPath(GeoDataIP); ok {
+		return file
+	}
 	files, err := os.ReadDir(p.homeDir)
 	if err != nil {
 		return ""
@@ -210,6 +223,9 @@ func (p *path) GeoIP() string {
 }
 
 func (p *path) GeoSite() string {
+	if file, ok := p.profileGeoDataPath(GeoDataSite); ok {
+		return file
+	}
 	files, err := os.ReadDir(p.homeDir)
 	if err != nil {
 		return ""
@@ -229,6 +245,11 @@ func (p *path) GeoSite() string {
 }
 
 func (p *path) GetAssetLocation(file string) string {
+	if kind, ok := geoDataKindForName(file); ok {
+		if scoped, ok := p.profileGeoDataPath(kind); ok {
+			return scoped
+		}
+	}
 	return P.Join(p.homeDir, file)
 }
 
