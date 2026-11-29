@@ -1,0 +1,60 @@
+# FlClashZ core patch stack
+
+Status: integration candidate, NOT a validated release. Windows is the target of FlClashZ. Keep Mihomo's module identity and upstream license. Do not import another application's listener, TUN, TLS, platform or release infrastructure by default.
+
+## Branches and pinned inputs
+
+- `mihomo-upstream`: clean upstream history, initially Mihomo v1.19.34 at `0455d0d28c4526937380505153e65a843d8612e8`.
+- `FlClash`: untouched mirror of chen08209/Clash.Meta FlClash at `fea29264f541cba170bb8b7dda84697aa1dbcc3b`.
+- `FlClashZ`: replayable independent commits on the clean upstream baseline.
+- Client checkpoint: geliopat/FlClashZ `archive/v1.1.5-before-core-integration`, `64b3a6a1f8285f32822eceb5eac192eb0e9a381f`.
+
+Only a pinned, validated commit is eligible for production use. The client retains its local sing-tun replacement, Windows listener ownership, linked Helper/Zapret lifecycle, security boundaries, resource paths, profile ownership rules, and subscriptions.
+
+## Ported patch groups
+
+| Area | Reference | Candidate commits |
+| --- | --- | --- |
+| Recursive TCP/UDP dialer guard | 8dcfec7 | 4d0868f |
+| Provider member positioning | 6b706dc | 211a2ce |
+| Windows NCSI fake-IP exclusions | 1d92711 | cae65fd |
+| Effective provider mapping | 2205e13 | cfd3a63 |
+| Native route prediction | 88ea8a0 | c368ccd |
+| Shared transport reset | 5b453f8 | da401a0 |
+| Synchronized proxy snapshots, stable provider ordering | 8dcfec7 + FlClashZ | de310fc, 38b1c60 |
+| Native tracker accounting and request event | 8dcfec7 + FlClashZ | 056a734 |
+| DNS trace and full clear | 8dcfec7, 9939e72 | 53803b8 |
+| Health-check timeout and provider generation | d0565d6, 3fd3c2e + FlClashZ locking | 9f2dbd3 |
+| URL test event after committing result | 8dcfec7 + FlClashZ | 3a97e8d |
+| Final TCP/UDP dial failure event | 4667e21 | 6947c43 |
+| Unmeasured URL-test pick lifetime | f137033, ae53570 | d303eb0 |
+
+Do not import the first FlClash support commit wholesale. No change to upstream listener startup, Android/macOS integration, external controller logging, global TLS verification policy, or asynchronous provider loading. The existing FlClashZ Geo updater validates/stages Windows-mapped resources, so its ownership and scheduling must remain authoritative. Evaluate any upstream Geo/provider hooks separately without duplicating schedulers. Keep the original Mihomo protocol and default behaviors unless an explicit patch requires a change.
+
+## Updating the stack
+
+1. Fetch MetaCubeX/mihomo and chen08209/Clash.Meta separately. Verify the desired tag/commit, compare with the current pinned inputs, and inspect changes.
+2. Advance `mihomo-upstream` only to an authentic upstream commit. Do not merge FlClashZ or FlClash into that mirror. Keep `FlClash` as the separate original reference; never patch it directly.
+3. Create a fresh candidate branch from the chosen new upstream SHA, not from the old patched tip. Review each old patch against the upstream delta (including equivalent fixes). Replay still-needed commits in dependency order, and resolve each conflict explicitly. Record dropped/replaced patches and their new source SHA. Do not force-push the previous working branch.
+4. Use `git range-diff <old-base>..<old-tip> <new-base>..<new-tip>`, `git diff --check`, and a patch-by-patch review to check the replay. Review security/lifecycle changes and new FlClash patches separately.
+5. Validate native Go tests, race-sensitive provider/DNS and connection behavior, Windows builds and the client IPC contract. Check routing, all supported protocol stacks, sing-tun, Remnawave, Helper and Zapret integration, speed-test route isolation and resource ownership. Pin the new revision in a candidate client commit only after the interface is coherent; production pin requires acceptance.
+6. Retain the previous core/client SHA for rollback. Update this provenance table with every accepted revision.
+
+Example manual preparation (no build/publish):
+```sh
+git remote add mihomo-upstream https://github.com/MetaCubeX/mihomo.git
+git remote add flclash-upstream https://github.com/chen08209/Clash.Meta.git
+git fetch mihomo-upstream --tags
+git fetch flclash-upstream FlClash
+git switch -c candidate/flclashz-next <verified-new-mihomo-sha>
+git cherry-pick <reviewed-patch-sha>
+```
+Repeat the final command only for reviewed, still-required commits. Conflicts stop the replay. Never choose ours/theirs blindly, or push tags/Alpha to invoke upstream workflows.
+
+## Open acceptance gates
+
+- All patch code and tests above are committed but not compiled or executed. No CI dispatch.
+- Check Go version/toolchain and the local sing-tun replacement. The core module remains `github.com/metacubex/mihomo`.
+- Validate simultaneous profile/provider replacement, duplicate outbound names and stable route identity (native tracker attribution still names chains), query attribution under singleflight and cache clearing, network-reset lifetime, and URL-test/held-pick interactions.
+- Adopt native hooks on the client atomically with removal of redundant accounting/DNS/delay polling, while preserving early inbound closure, bounded event queues, route epochs, active/inactive behavior, actual resource ownership and linked lifecycle. Wire the timeout setting and native network resets. Extend IPC only compatibly.
+- Client currently uses stock v1.19.34 and has not yet been switched to this fork. Do not mark the stage complete until all selected patches and the integration are reviewed and tested.

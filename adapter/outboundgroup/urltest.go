@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"time"
+	"sync"
 
 	"github.com/metacubex/mihomo/common/callback"
 	N "github.com/metacubex/mihomo/common/net"
@@ -14,12 +16,16 @@ import (
 	P "github.com/metacubex/mihomo/constant/provider"
 )
 
+const unmeasuredPickHold = time.Second
+
 type URLTestOption struct {
 	Tolerance uint16 `group:"tolerance,omitempty"`
 }
 
 type URLTest struct {
 	*GroupBase
+	chainHealth chainHealthState
+	selectionMu sync.Mutex
 	selected       string
 	testUrl        string
 	expectedStatus string
@@ -49,13 +55,21 @@ func (u *URLTest) Set(name string) error {
 }
 
 func (u *URLTest) ForceSet(name string) {
+	u.selectionMu.Lock()
+	defer u.selectionMu.Unlock()
 	u.selected = name
 	u.fastSingle.Reset()
 }
 
 // DialContext implements C.ProxyAdapter
 func (u *URLTest) DialContext(ctx context.Context, metadata *C.Metadata) (c C.Conn, err error) {
-	proxy := u.fast(true)
+	if pinned, probe := chainProbeMember(u, ctx, metadata); probe {
+		if pinned == nil { return nil, errors.New("chain probe member unavailable") }
+		c, err = pinned.DialContext(ctx, metadata)
+		if err == nil { c.AppendToChains(u) }
+		return
+	}
+	proxy := chooseChainMember(u, ctx, metadata, u.fast(true))
 	c, err = proxy.DialContext(ctx, metadata)
 	if err == nil {
 		c.AppendToChains(u)
@@ -101,6 +115,15 @@ func (u *URLTest) healthCheck() {
 }
 
 func (u *URLTest) fast(touch bool) C.Proxy {
+	u.selectionMu.Lock()
+	defer u.selectionMu.Unlock()
+	// A rebuilt group starts on its first member, which subscriptions often fill
+	// with a traffic notice; held for the whole cache window, that pick outlasts
+	// the first health check and fails every connection meanwhile. The hold keeps
+	// a group with no usable member from walking them all on every connection.
+	u.fastSingle.ForgetAfter(unmeasuredPickHold, func(pick C.Proxy) bool {
+		return pick.LastDelayForTestUrl(u.testUrl) == math.MaxUint16
+	})
 	elm, _, shared := u.fastSingle.Do(func() (C.Proxy, error) {
 		proxies := u.GetProxies(touch)
 		if u.selected != "" {
@@ -173,7 +196,7 @@ func (u *URLTest) MarshalJSON() ([]byte, error) {
 		"all":            all,
 		"testUrl":        u.testUrl,
 		"expectedStatus": u.expectedStatus,
-		"fixed":          u.selected,
+		"fixed":          u.chainFixed(),
 		"hidden":         u.Hidden(),
 		"icon":           u.Icon(),
 		"emptyFallback":  u.EmptyFallback().Name(),
@@ -209,6 +232,7 @@ func NewURLTest(option GroupCommonOption, urlTestOption URLTestOption, emptyFall
 			MaxFailedTimes: option.MaxFailedTimes,
 			EmptyFallback:  emptyFallback,
 			Providers:      providers,
+			UsePosition:    option.UsePosition,
 		}),
 		fastSingle:     singledo.NewSingle[C.Proxy](time.Second * 10),
 		disableUDP:     option.DisableUDP,

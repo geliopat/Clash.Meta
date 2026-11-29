@@ -37,6 +37,7 @@ type result struct {
 }
 
 type Resolver struct {
+	networkGeneration cacheGeneration
 	ipv6                  bool
 	ipv6Timeout           time.Duration
 	main                  []dnsClient
@@ -153,13 +154,14 @@ func (r *Resolver) ExchangeContext(ctx context.Context, m *D.Msg) (msg *D.Msg, e
 	if len(m.Question) == 0 {
 		return nil, errors.New("should have one question at least")
 	}
+	epoch := r.networkGeneration.snapshot()
 	continueFetch := false
 	defer func() {
 		if continueFetch || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), resolver.DefaultDNSTimeout)
 				defer cancel()
-				_, _ = r.exchangeWithoutCache(ctx, m) // ignore result, just for putMsgToCache
+				_, _ = r.exchangeWithoutCacheAt(ctx, m, epoch) // ignore result, just for putMsgToCache
 			}()
 		}
 	}()
@@ -169,6 +171,7 @@ func (r *Resolver) ExchangeContext(ctx context.Context, m *D.Msg) (msg *D.Msg, e
 	msg, expireTime, hit := getMsgFromCache(r.cache, q)
 	if hit {
 		log.Debugln("[DNS] cache hit %s --> %s, expire at %s", domain, msgToLogString(msg), expireTime.Format("2006-01-02 15:04:05"))
+		r.traceCacheHit(ctx, q, msg)
 		now := time.Now()
 		if expireTime.Before(now) {
 			setMsgTTL(msg, uint32(1)) // Continue fetch
@@ -179,18 +182,24 @@ func (r *Resolver) ExchangeContext(ctx context.Context, m *D.Msg) (msg *D.Msg, e
 		}
 		return
 	}
-	return r.exchangeWithoutCache(ctx, m)
+	return r.exchangeWithoutCacheAt(ctx, m, epoch)
 }
 
 // ExchangeWithoutCache a batch of dns request, and it do NOT GET from cache
-func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg) (msg *D.Msg, err error) {
+func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg) (*D.Msg, error) {
+	return r.exchangeWithoutCacheAt(ctx, m, r.networkGeneration.snapshot())
+}
+
+func (r *Resolver) exchangeWithoutCacheAt(ctx context.Context, m *D.Msg, epoch uint64) (msg *D.Msg, err error) {
 	q := m.Question[0]
 
 	retryNum := 0
 	retryMax := 3
+	initiator := queryInitiator(ctx)
 	fn := func() (result *D.Msg, err error) {
 		ctx, cancel := context.WithTimeout(context.Background(), resolver.DefaultDNSTimeout) // reset timeout in singleflight
 		defer cancel()
+		ctx, trace := r.traceExchange(ctx, q, initiator, epoch)
 		cache := false
 
 		defer func() {
@@ -202,9 +211,10 @@ func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg) (msg *D.M
 			}
 
 			if cache {
-				putMsgToCache(r.cache, q, result)
+				r.networkGeneration.commit(epoch, func() { putMsgToCache(r.cache, q, result) })
 			}
 		}()
+		defer func() { trace.finish(result, err) }()
 
 		isIPReq := isIPRequest(q)
 		if isIPReq {
@@ -213,14 +223,16 @@ func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg) (msg *D.M
 		}
 
 		if matched := r.matchPolicy(m); len(matched) != 0 {
+			traceDNSStage(ctx, "policy")
 			result, cache, err = batchExchange(ctx, matched, m)
 			return
 		}
+		traceDNSStage(ctx, "main")
 		result, cache, err = batchExchange(ctx, r.main, m)
 		return
 	}
 
-	ch := r.group.DoChan(q.String(), fn)
+	ch := r.group.DoChan(generationQueryKey(epoch, q.String()), fn)
 
 	var result singleflight.Result[*D.Msg]
 
@@ -236,7 +248,7 @@ func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg) (msg *D.M
 				result := <-ch
 				ret, err, shared := result.Val, result.Err, result.Shared
 				if err != nil && !shared && ret.Opcode < retryMax { // retry
-					r.group.DoChan(q.String(), fn)
+					r.group.DoChan(generationQueryKey(epoch, q.String()), fn)
 				}
 			}()
 			return nil, ctx.Err()
@@ -245,7 +257,7 @@ func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg) (msg *D.M
 
 	ret, err, shared := result.Val, result.Err, result.Shared
 	if err != nil && !shared && ret.Opcode < retryMax { // retry
-		r.group.DoChan(q.String(), fn)
+		r.group.DoChan(generationQueryKey(epoch, q.String()), fn)
 	}
 
 	if err == nil {
@@ -298,6 +310,7 @@ func (r *Resolver) shouldOnlyQueryFallback(m *D.Msg) bool {
 
 func (r *Resolver) ipExchange(ctx context.Context, m *D.Msg) (msg *D.Msg, err error) {
 	if matched := r.matchPolicy(m); len(matched) != 0 {
+		traceDNSStage(ctx, "policy")
 		res := <-r.asyncExchange(ctx, matched, m)
 		return res.Msg, res.Error
 	}
@@ -305,10 +318,12 @@ func (r *Resolver) ipExchange(ctx context.Context, m *D.Msg) (msg *D.Msg, err er
 	onlyFallback := r.shouldOnlyQueryFallback(m)
 
 	if onlyFallback {
+		traceDNSStage(ctx, "fallback-domain")
 		res := <-r.asyncExchange(ctx, r.fallback, m)
 		return res.Msg, res.Error
 	}
 
+	traceDNSStage(ctx, "main")
 	msgCh := r.asyncExchange(ctx, r.main, m)
 
 	if r.fallback == nil { // directly return if no fallback servers are available
@@ -319,6 +334,7 @@ func (r *Resolver) ipExchange(ctx context.Context, m *D.Msg) (msg *D.Msg, err er
 
 	var fallbackMsg <-chan *result
 	if !r.fallbackLazyQuery {
+		traceDNSStage(ctx, "fallback-parallel")
 		fallbackMsg = r.asyncExchange(ctx, r.fallback, m)
 	}
 	res := <-msgCh
@@ -337,6 +353,7 @@ func (r *Resolver) ipExchange(ctx context.Context, m *D.Msg) (msg *D.Msg, err er
 	if fallbackMsg == nil {
 		fallbackMsg = r.asyncExchange(ctx, r.fallback, m)
 	}
+	traceDNSStage(ctx, "fallback-selected")
 	res = <-fallbackMsg
 	msg, err = res.Msg, res.Error
 	return

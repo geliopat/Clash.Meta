@@ -224,10 +224,13 @@ func (b *BasicOption) NewTunnel() C.Tunnel {
 
 type conn struct {
 	N.ExtendedConn
+	leafType C.AdapterType
 	chain       C.Chain
 	pdChain     C.Chain
 	adapterAddr string
 }
+
+func (c *conn) LeafType() C.AdapterType { return c.leafType }
 
 func (c *conn) RemoteDestination() string {
 	if remoteAddr := c.RemoteAddr(); remoteAddr != nil {
@@ -290,13 +293,14 @@ func NewConn(c net.Conn, a C.ProxyAdapter) C.Conn {
 	default:
 		c = N.NewDeadlineConn(c) // most conn from outbound can't handle readDeadline correctly
 	}
-	cc := &conn{N.NewExtendedConn(c), nil, nil, a.Addr()}
+	cc := &conn{ExtendedConn: N.NewExtendedConn(c), leafType: a.Type(), adapterAddr: a.Addr()}
 	cc.AppendToChains(a)
 	return cc
 }
 
 type packetConn struct {
 	N.EnhancePacketConn
+	leafType C.AdapterType
 	chain       C.Chain
 	pdChain     C.Chain
 	adapterName string
@@ -308,6 +312,8 @@ type packetConn struct {
 func (c *packetConn) ResolveUDP(ctx context.Context, metadata *C.Metadata) error {
 	return c.resolveUDP(ctx, metadata)
 }
+
+func (c *packetConn) LeafType() C.AdapterType { return c.leafType }
 
 func (c *packetConn) RemoteDestination() string {
 	host, _, _ := net.SplitHostPort(c.adapterAddr)
@@ -361,7 +367,7 @@ func NewPacketConn(pc net.PacketConn, a ProxyAdapter) C.PacketConn {
 	default:
 		epc = N.NewDeadlineEnhancePacketConn(epc) // most conn from outbound can't handle readDeadline correctly
 	}
-	cpc := &packetConn{epc, nil, nil, a.Name(), utils.NewUUIDV4().String(), a.Addr(), a.ResolveUDP}
+	cpc := &packetConn{EnhancePacketConn: epc, leafType: a.Type(), adapterName: a.Name(), connID: utils.NewUUIDV4().String(), adapterAddr: a.Addr(), resolveUDP: a.ResolveUDP}
 	cpc.AppendToChains(a)
 	return cpc
 }
@@ -396,6 +402,13 @@ func (p *autoCloseProxyAdapter) ListenPacketContext(ctx context.Context, metadat
 		pc.AddRef(p)
 	}
 	return pc, nil
+}
+
+// Forward the optional transport reset through provider-owned adapters.
+func (p *autoCloseProxyAdapter) ResetNetwork() {
+	if resetter, ok := p.ProxyAdapter.(interface{ ResetNetwork() }); ok {
+		resetter.ResetNetwork()
+	}
 }
 
 func (p *autoCloseProxyAdapter) Close() error {

@@ -26,6 +26,7 @@ type LoadBalanceOption struct {
 
 type LoadBalance struct {
 	*GroupBase
+	chainHealth chainHealthState
 	disableUDP     bool
 	strategyFn     strategyFn
 	testUrl        string
@@ -120,7 +121,13 @@ func jumpHash(key uint64, buckets int32) int32 {
 
 // DialContext implements C.ProxyAdapter
 func (lb *LoadBalance) DialContext(ctx context.Context, metadata *C.Metadata) (c C.Conn, err error) {
-	proxy := lb.Unwrap(metadata, true)
+	if pinned, probe := chainProbeMember(lb, ctx, metadata); probe {
+		if pinned == nil { return nil, errors.New("chain probe member unavailable") }
+		c, err = pinned.DialContext(ctx, metadata)
+		if err == nil { c.AppendToChains(lb) }
+		return
+	}
+	proxy := chooseChainMember(lb, ctx, metadata, lb.Unwrap(metadata, true))
 	c, err = proxy.DialContext(ctx, metadata)
 
 	if err == nil {
@@ -303,6 +310,11 @@ func NewLoadBalance(option GroupCommonOption, loadBalanceOption LoadBalanceOptio
 		strategyFn = strategyRoundRobin(option.URL)
 	case "sticky-sessions":
 		strategyFn = strategyStickySessions(option.URL, withKey(getKeyWithSrcAndDst))
+	case "adaptive-balance":
+		if loadBalanceOption.HashKey != "" {
+			return nil, fmt.Errorf("%w: adaptive-balance does not hash", errHashKey)
+		}
+		strategyFn = strategyAdaptiveBalance(option.URL)
 	default:
 		return nil, fmt.Errorf("%w: %s", errStrategy, loadBalanceOption.Strategy)
 	}
@@ -319,6 +331,7 @@ func NewLoadBalance(option GroupCommonOption, loadBalanceOption LoadBalanceOptio
 			MaxFailedTimes: option.MaxFailedTimes,
 			EmptyFallback:  emptyFallback,
 			Providers:      providers,
+			UsePosition:    option.UsePosition,
 		}),
 		strategyFn:     strategyFn,
 		disableUDP:     option.DisableUDP,

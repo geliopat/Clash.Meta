@@ -2,6 +2,7 @@ package statistic
 
 import (
 	"os"
+	stdatomic "sync/atomic"
 	"time"
 
 	"github.com/metacubex/mihomo/common/atomic"
@@ -26,23 +27,49 @@ func init() {
 }
 
 type Manager struct {
-	connections   xsync.Map[string, Tracker]
-	uploadTemp    atomic.Int64
-	downloadTemp  atomic.Int64
-	uploadBlip    atomic.Int64
-	downloadBlip  atomic.Int64
-	uploadTotal   atomic.Int64
-	downloadTotal atomic.Int64
-	pid           int32
-	memory        uint64
+	closedFlows        closedFlowHistory
+	closedFlowEvents   stdatomic.Pointer[ClosedFlowSubscription]
+	connections        xsync.Map[string, Tracker]
+	uploadTemp         atomic.Int64
+	downloadTemp       atomic.Int64
+	uploadBlip         atomic.Int64
+	downloadBlip       atomic.Int64
+	uploadTotal        atomic.Int64
+	downloadTotal      atomic.Int64
+	proxyUploadTemp    atomic.Int64
+	proxyDownloadTemp  atomic.Int64
+	proxyUploadBlip    atomic.Int64
+	proxyDownloadBlip  atomic.Int64
+	proxyUploadTotal   atomic.Int64
+	proxyDownloadTotal atomic.Int64
+	pid                int32
+	memory             uint64
 }
 
 func (m *Manager) Join(c Tracker) {
 	m.connections.Store(c.ID(), c)
+	if DefaultRequestNotify != nil {
+		DefaultRequestNotify(c)
+	}
 }
 
 func (m *Manager) Leave(c Tracker) {
-	m.connections.Delete(c.ID())
+	history := m.closedFlows.current.Load()
+	events := m.closedFlowEvents.Load()
+	if history == nil && events == nil {
+		m.connections.Delete(c.ID())
+		return
+	}
+	if removed, ok := m.connections.LoadAndDelete(c.ID()); ok {
+		if info := removed.Info(); info != nil {
+			event := snapshotClosedFlow(info)
+			if history != nil { history.record(event) }
+			if events != nil {
+				event.Chains = append([]string(nil), event.Chains...)
+				events.publish(event)
+			}
+		}
+	}
 }
 
 func (m *Manager) Get(id string) (c Tracker) {
@@ -58,12 +85,20 @@ func (m *Manager) Range(f func(c Tracker) bool) {
 	})
 }
 
-func (m *Manager) PushUploaded(size int64) {
+func (m *Manager) PushUploaded(direct bool, size int64) {
+	if !direct {
+		m.proxyUploadTemp.Add(size)
+		m.proxyUploadTotal.Add(size)
+	}
 	m.uploadTemp.Add(size)
 	m.uploadTotal.Add(size)
 }
 
-func (m *Manager) PushDownloaded(size int64) {
+func (m *Manager) PushDownloaded(direct bool, size int64) {
+	if !direct {
+		m.proxyDownloadTemp.Add(size)
+		m.proxyDownloadTotal.Add(size)
+	}
 	m.downloadTemp.Add(size)
 	m.downloadTotal.Add(size)
 }
@@ -110,6 +145,14 @@ func (m *Manager) ResetStatistic() {
 	m.downloadTemp.Store(0)
 	m.downloadBlip.Store(0)
 	m.downloadTotal.Store(0)
+
+	m.proxyUploadTemp.Store(0)
+	m.proxyUploadBlip.Store(0)
+	m.proxyUploadTotal.Store(0)
+	m.proxyDownloadTemp.Store(0)
+	m.proxyDownloadBlip.Store(0)
+	m.proxyDownloadTotal.Store(0)
+
 }
 
 func (m *Manager) handle() {
@@ -118,6 +161,8 @@ func (m *Manager) handle() {
 	for range ticker.C {
 		m.uploadBlip.Store(m.uploadTemp.Swap(0))
 		m.downloadBlip.Store(m.downloadTemp.Swap(0))
+		m.proxyUploadBlip.Store(m.proxyUploadTemp.Swap(0))
+		m.proxyDownloadBlip.Store(m.proxyDownloadTemp.Swap(0))
 	}
 }
 
