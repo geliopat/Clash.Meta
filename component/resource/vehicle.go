@@ -191,7 +191,13 @@ func (h *HTTPVehicle) read(ctx context.Context, oldHash utils.HashType, request 
 	}
 	defer resp.Body.Close()
 
-	if h.inRead != nil {
+	if err := ctx.Err(); err != nil {
+		return nil, utils.HashType{}, err
+	}
+	// Scoped metadata is not accepted from a failed HTTP request.
+	if h.inRead != nil && (!C.ProfileGeoDataConfigured() ||
+		(resp.StatusCode >= 200 && resp.StatusCode < 300) ||
+		(setIfNoneMatch && resp.StatusCode == http.StatusNotModified)) {
 		h.inRead(resp)
 	}
 

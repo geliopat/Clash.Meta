@@ -197,6 +197,14 @@ func ProfileGeoDataConfigured() bool {
 	return Path.geoProfile.Load() != nil
 }
 
+// ProfileGeoDataID identifies the frozen scope for related native caches.
+func ProfileGeoDataID() int64 {
+	if scope := Path.geoProfile.Load(); scope != nil {
+		return scope.id
+	}
+	return 0
+}
+
 // ProfileGeoDataPath reports only private resources, never shared fallbacks.
 // The host uses this to restrict profile-specific update requests.
 func ProfileGeoDataPath(kind GeoDataKind) (string, bool) {
