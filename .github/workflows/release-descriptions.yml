@@ -1,0 +1,48 @@
+name: Update existing release descriptions only
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Exact published release tag, or all'
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: release-description-maintenance
+  cancel-in-progress: false
+jobs:
+  notes:
+    if: github.repository == 'geliopat/Clash.Meta'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Update reviewed descriptions without changing release assets or tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          if [[ "$REQUESTED_TAG" == all ]]; then
+            files=(docs/release-notes/flclashz-core-v*.md)
+          else
+            [[ "$REQUESTED_TAG" =~ ^flclashz-core-v[0-9]+\.[0-9]+\.[0-9]+-z\.[0-9]+$ ]] || exit 1
+            files=("docs/release-notes/$REQUESTED_TAG.md")
+          fi
+          (( ${#files[@]} > 0 ))
+          # Preflight every target before changing any description.
+          for file in "${files[@]}"; do
+            test -s "$file"
+            tag=$(basename "$file" .md)
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft --jq '.tagName + " " + (.isDraft|tostring)' | grep -Fx "$tag false"
+          done
+          for file in "${files[@]}"; do
+            tag=$(basename "$file" .md)
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$file"
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/actual-notes.md"
+            python3 -c 'import pathlib,sys; assert pathlib.Path(sys.argv[1]).read_text().rstrip() == pathlib.Path(sys.argv[2]).read_text().rstrip()' "$file" "$RUNNER_TEMP/actual-notes.md"
+          done
