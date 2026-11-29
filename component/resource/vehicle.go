@@ -194,15 +194,19 @@ func (h *HTTPVehicle) read(ctx context.Context, oldHash utils.HashType, request 
 	if err := ctx.Err(); err != nil {
 		return nil, utils.HashType{}, err
 	}
-	// Scoped metadata is not accepted from a failed HTTP request.
-	if h.inRead != nil && (!C.ProfileGeoDataConfigured() ||
-		(resp.StatusCode >= 200 && resp.StatusCode < 300) ||
-		(setIfNoneMatch && resp.StatusCode == http.StatusNotModified)) {
+	scoped := C.ProfileGeoDataConfigured()
+	if h.inRead != nil && !scoped {
 		h.inRead(resp)
+	}
+	notifyScopedRead := func() {
+		if scoped && h.inRead != nil && ctx.Err() == nil {
+			h.inRead(resp)
+		}
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		if setIfNoneMatch && resp.StatusCode == http.StatusNotModified {
+			notifyScopedRead()
 			return nil, oldHash, nil
 		}
 		err = errors.New(resp.Status)
@@ -224,7 +228,11 @@ func (h *HTTPVehicle) read(ctx context.Context, oldHash utils.HashType, request 
 	if strictLimit && int64(len(buf)) > h.sizeLimit {
 		return nil, utils.HashType{}, ErrHTTPVehicleTooLarge
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, utils.HashType{}, err
+	}
 	hash = utils.MakeHash(buf)
+	notifyScopedRead()
 	if c := cache(); c != nil {
 		c.SetETagWithHash(h.url, cachefile.EtagWithHash{
 			Hash: hash,
