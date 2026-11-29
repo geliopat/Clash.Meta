@@ -28,7 +28,15 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           if [[ "$REQUESTED_TAG" == all ]]; then
-            files=(docs/release-notes/flclashz-core-v*.md)
+            # Candidate notes are maintained before publication.
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name' > "$RUNNER_TEMP/published-tags"
+            files=()
+            for file in docs/release-notes/flclashz-core-v*.md; do
+              tag=$(basename "$file" .md)
+              if grep -Fxq "$tag" "$RUNNER_TEMP/published-tags"; then
+                files+=("$file")
+              fi
+            done
           else
             [[ "$REQUESTED_TAG" =~ ^flclashz-core-v[0-9]+\.[0-9]+\.[0-9]+-z\.[0-9]+$ ]] || exit 1
             files=("docs/release-notes/$REQUESTED_TAG.md")
@@ -42,7 +50,25 @@ jobs:
           done
           for file in "${files[@]}"; do
             tag=$(basename "$file" .md)
-            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$file"
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/previous-notes.md"
+            # Preserve the structured provenance emitted by the signed release
+            # publisher. Historical releases already have provenance in their
+            # reviewed Markdown files; never replace assets or tags.
+            python3 - "$file" "$RUNNER_TEMP/previous-notes.md" "$RUNNER_TEMP/expected-notes.md" <<'PY'
+          import pathlib, sys
+          reviewed, previous, output = map(pathlib.Path, sys.argv[1:])
+          notes = reviewed.read_text(encoding="utf-8").rstrip()
+          existing = previous.read_text(encoding="utf-8").rstrip()
+          marker = "\n## Verified release provenance\n"
+          if marker in existing:
+              provenance = existing[existing.index(marker):].strip()
+              if marker in notes and not notes.endswith(provenance):
+                  raise SystemExit("Conflicting release provenance")
+              if marker not in notes:
+                  notes += "\n\n" + provenance
+          output.write_text(notes + "\n", encoding="utf-8")
+          PY
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/expected-notes.md"
             gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/actual-notes.md"
-            python3 -c 'import pathlib,sys; assert pathlib.Path(sys.argv[1]).read_text().rstrip() == pathlib.Path(sys.argv[2]).read_text().rstrip()' "$file" "$RUNNER_TEMP/actual-notes.md"
+            python3 -c 'import pathlib,sys; assert pathlib.Path(sys.argv[1]).read_text().rstrip() == pathlib.Path(sys.argv[2]).read_text().rstrip()' "$RUNNER_TEMP/expected-notes.md" "$RUNNER_TEMP/actual-notes.md"
           done
