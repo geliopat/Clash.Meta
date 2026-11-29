@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/metacubex/mihomo/common/utils"
 	mihomoHttp "github.com/metacubex/mihomo/component/http"
 	"github.com/metacubex/mihomo/component/profile/cachefile"
+	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 
 	"github.com/metacubex/http"
@@ -112,6 +114,9 @@ func (h *HTTPVehicle) Proxy() string {
 }
 
 func (h *HTTPVehicle) Write(buf []byte) error {
+	if C.ProfileGeoDataConfigured() {
+		return writeScopedHTTPVehicle(h.path, buf)
+	}
 	return safeWrite(h.path, buf)
 }
 
@@ -119,13 +124,77 @@ func (h *HTTPVehicle) SetInRead(fn func(response *http.Response)) {
 	h.inRead = fn
 }
 
-func (h *HTTPVehicle) Read(ctx context.Context, oldHash utils.HashType) (buf []byte, hash utils.HashType, err error) {
+// HTTPVehicleRequest lets the host retain its existing per-request TLS and
+// routing policy while sharing the native ETag and hash implementation.
+type HTTPVehicleRequest func(context.Context, string, http.Header) (*http.Response, error)
+
+var ErrHTTPVehicleTooLarge = errors.New("download exceeds the size limit")
+
+type httpVehicleETagCache interface {
+	GetETagWithHash(string) cachefile.EtagWithHash
+	SetETagWithHash(string, cachefile.EtagWithHash)
+}
+
+func (h *HTTPVehicle) Read(ctx context.Context, oldHash utils.HashType) ([]byte, utils.HashType, error) {
+	return h.read(ctx, oldHash, h.providerRequest(), h.providerStrictLimit(), currentHTTPVehicleETagCache)
+}
+
+// readForProvider defers response metadata and ETag publication until the
+// Fetcher accepts the payload. Host-managed and legacy reads stay compatible.
+func (h *HTTPVehicle) readForProvider(ctx context.Context, oldHash utils.HashType) ([]byte, utils.HashType, func(), error) {
+	var accept func()
+	buf, hash, err := h.readDeferred(ctx, oldHash, h.providerRequest(), h.providerStrictLimit(), currentHTTPVehicleETagCache, &accept)
+	return buf, hash, accept, err
+}
+
+func (h *HTTPVehicle) providerStrictLimit() bool {
+	return C.ProfileGeoDataConfigured() && h.sizeLimit > 0 && h.sizeLimit < math.MaxInt64
+}
+
+func (h *HTTPVehicle) providerRequest() HTTPVehicleRequest {
+	scoped := C.ProfileGeoDataConfigured()
+	return func(ctx context.Context, url string, header http.Header) (*http.Response, error) {
+		options := []mihomoHttp.Option{mihomoHttp.WithSpecialProxy(h.proxy)}
+		if scoped {
+			options = append(options, mihomoHttp.WithRequiredTunnel())
+		}
+		return mihomoHttp.HttpRequest(ctx, url, http.MethodGet, header, nil, options...)
+	}
+}
+
+// ReadWithRequest is the bounded, non-truncating variant for host-managed
+// resources. It does not write the target file or change native provider
+// behavior. A 304 returns nil bytes and the supplied old hash.
+func (h *HTTPVehicle) ReadWithRequest(ctx context.Context, oldHash utils.HashType, request HTTPVehicleRequest) ([]byte, utils.HashType, error) {
+	if request == nil || h.sizeLimit <= 0 || h.sizeLimit == math.MaxInt64 {
+		return nil, utils.HashType{}, errors.New("invalid bounded HTTP vehicle request")
+	}
+	return h.read(ctx, oldHash, request, true, currentHTTPVehicleETagCache)
+}
+
+// Lazily obtain the cache, preserving the legacy provider behavior of not
+// opening cache.db before a conditional request or a successful read.
+func currentHTTPVehicleETagCache() httpVehicleETagCache {
+	if etag {
+		return cachefile.Cache()
+	}
+	return nil
+}
+
+func (h *HTTPVehicle) read(ctx context.Context, oldHash utils.HashType, request HTTPVehicleRequest, strictLimit bool, cache func() httpVehicleETagCache) ([]byte, utils.HashType, error) {
+	return h.readDeferred(ctx, oldHash, request, strictLimit, cache, nil)
+}
+
+func (h *HTTPVehicle) readDeferred(ctx context.Context, oldHash utils.HashType, request HTTPVehicleRequest, strictLimit bool, cache func() httpVehicleETagCache, accept *func()) (buf []byte, hash utils.HashType, err error) {
 	ctx, cancel := context.WithTimeout(ctx, h.timeout)
 	defer cancel()
 	header := h.header
 	setIfNoneMatch := false
-	if etag && oldHash.IsValid() {
-		etagWithHash := cachefile.Cache().GetETagWithHash(h.url)
+	if oldHash.IsValid() {
+		var etagWithHash cachefile.EtagWithHash
+		if c := cache(); c != nil {
+			etagWithHash = c.GetETagWithHash(h.url)
+		}
 		if oldHash.Equal(etagWithHash.Hash) && etagWithHash.ETag != "" {
 			if header == nil {
 				header = http.Header{}
@@ -136,39 +205,79 @@ func (h *HTTPVehicle) Read(ctx context.Context, oldHash utils.HashType) (buf []b
 			setIfNoneMatch = true
 		}
 	}
-	resp, err := mihomoHttp.HttpRequest(ctx, h.url, http.MethodGet, header, nil, mihomoHttp.WithSpecialProxy(h.proxy))
+	resp, err := request(ctx, h.url, header)
 	if err != nil {
 		return
 	}
 	defer resp.Body.Close()
 
-	if h.inRead != nil {
+	if err := ctx.Err(); err != nil {
+		return nil, utils.HashType{}, err
+	}
+	scoped := C.ProfileGeoDataConfigured()
+	if h.inRead != nil && !scoped {
 		h.inRead(resp)
+	}
+	// The deferred callback must not capture the short-lived HTTP timeout
+	// context: it is canceled when this read returns. Fetcher fences accept
+	// with its own lifetime and successful installation.
+	notifyScopedRead := func() {
+		if scoped && h.inRead != nil {
+			h.inRead(resp)
+		}
+	}
+	publish := func(commit func()) {
+		if accept != nil {
+			*accept = commit
+		} else if ctx.Err() == nil {
+			commit()
+		}
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		if setIfNoneMatch && resp.StatusCode == http.StatusNotModified {
+			publish(notifyScopedRead)
 			return nil, oldHash, nil
 		}
 		err = errors.New(resp.Status)
 		return
 	}
+	if accept != nil && resp.StatusCode != http.StatusOK {
+		return nil, utils.HashType{}, errors.New("incomplete provider HTTP response: " + resp.Status)
+	}
 	var reader io.Reader = resp.Body
-	if h.sizeLimit > 0 {
+	if strictLimit {
+		if resp.ContentLength > h.sizeLimit {
+			return nil, utils.HashType{}, ErrHTTPVehicleTooLarge
+		}
+		reader = io.LimitReader(reader, h.sizeLimit+1)
+	} else if h.sizeLimit > 0 {
 		reader = io.LimitReader(reader, h.sizeLimit)
 	}
 	buf, err = io.ReadAll(reader)
 	if err != nil {
 		return
 	}
-	hash = utils.MakeHash(buf)
-	if etag {
-		cachefile.Cache().SetETagWithHash(h.url, cachefile.EtagWithHash{
-			Hash: hash,
-			ETag: resp.Header.Get("ETag"),
-			Time: time.Now(),
-		})
+	if strictLimit && int64(len(buf)) > h.sizeLimit {
+		return nil, utils.HashType{}, ErrHTTPVehicleTooLarge
 	}
+	if accept != nil && resp.ContentLength >= 0 && int64(len(buf)) != resp.ContentLength {
+		return nil, utils.HashType{}, io.ErrUnexpectedEOF
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, utils.HashType{}, err
+	}
+	hash = utils.MakeHash(buf)
+	publish(func() {
+		notifyScopedRead()
+		if c := cache(); c != nil {
+			c.SetETagWithHash(h.url, cachefile.EtagWithHash{
+				Hash: hash,
+				ETag: resp.Header.Get("ETag"),
+				Time: time.Now(),
+			})
+		}
+	})
 	return
 }
 
