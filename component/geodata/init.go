@@ -91,6 +91,13 @@ func InitGeoSite() error {
 	geoSiteEnable.Store(true)
 	initGeoSiteMutex.Lock()
 	defer initGeoSiteMutex.Unlock()
+	if C.ProfileGeoDataConfigured() {
+		if err := ensureScopedBootstrap(C.GeoDataSite, GeoSiteUrl(), C.Path.GeoSite(), initGeoSite); err != nil {
+			return err
+		}
+		initGeoSite = true
+		return nil
+	}
 	if _, err := os.Stat(C.Path.GeoSite()); os.IsNotExist(err) {
 		log.Infoln("Can't find GeoSite.dat, start download")
 		if err := downloadToPath(GeoSiteUrl(), C.Path.GeoSite()); err != nil {
@@ -118,6 +125,17 @@ func InitGeoIP() error {
 	geoIpEnable.Store(true)
 	initGeoIPMutex.Lock()
 	defer initGeoIPMutex.Unlock()
+	if C.ProfileGeoDataConfigured() {
+		kind, source, path, state := C.GeoDataMMDB, MmdbUrl(), C.Path.MMDB(), 2
+		if GeodataMode() {
+			kind, source, path, state = C.GeoDataIP, GeoIpUrl(), C.Path.GeoIP(), 1
+		}
+		if err := ensureScopedBootstrap(kind, source, path, initGeoIP == state); err != nil {
+			return err
+		}
+		initGeoIP = state
+		return nil
+	}
 	if GeodataMode() {
 		if _, err := os.Stat(C.Path.GeoIP()); os.IsNotExist(err) {
 			log.Infoln("Can't find GeoIP.dat, start download")
@@ -169,6 +187,13 @@ func InitASN() error {
 	asnEnable.Store(true)
 	initASNMutex.Lock()
 	defer initASNMutex.Unlock()
+	if C.ProfileGeoDataConfigured() {
+		if err := ensureScopedBootstrap(C.GeoDataASN, ASNUrl(), C.Path.ASN(), initASN); err != nil {
+			return err
+		}
+		initASN = true
+		return nil
+	}
 	if _, err := os.Stat(C.Path.ASN()); os.IsNotExist(err) {
 		log.Infoln("Can't find ASN.mmdb, start download")
 		if err := downloadToPath(ASNUrl(), C.Path.ASN()); err != nil {

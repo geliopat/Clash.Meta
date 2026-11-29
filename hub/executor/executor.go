@@ -87,6 +87,12 @@ func ApplyConfig(cfg *config.Config, force bool) {
 	log.SetLevel(cfg.General.LogLevel)
 
 	tunnel.OnSuspend()
+	if C.ProfileGeoDataConfigured() {
+		// Retire old provider timers before new instances can read or write
+		// their cache paths. Parsing has already succeeded at this point.
+		retireScopedProviders(tunnel.Providers(), cfg.Providers)
+		retireScopedProviders(tunnel.RuleProviders(), cfg.RuleProviders)
+	}
 
 	ca.ResetCertificate()
 	for _, c := range cfg.TLS.CustomTrustCert {
@@ -530,6 +536,10 @@ func updateIPTables(cfg *config.Config) {
 }
 
 func Shutdown() {
+	if C.ProfileGeoDataConfigured() {
+		retireScopedProviders(tunnel.Providers(), nil)
+		retireScopedProviders(tunnel.RuleProviders(), nil)
+	}
 	listener.Cleanup()
 	tproxy.CleanupTProxyIPTables()
 	resolver.StoreFakePoolState()

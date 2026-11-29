@@ -695,6 +695,11 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
 		return nil, err
 	}
 	config.RuleProviders = ruleProviders
+	if C.ProfileGeoDataConfigured() {
+		if err := validateScopedProviderPaths(config.Providers, ruleProviders); err != nil {
+			return nil, err
+		}
+	}
 
 	subRules, err := parseSubRules(rawCfg, proxies, ruleProviders)
 	if err != nil {
