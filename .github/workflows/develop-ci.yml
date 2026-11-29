@@ -1,0 +1,101 @@
+name: Develop core CI (no publication)
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Targeted native regressions or full core validation
+        type: choice
+        options: [targeted, full]
+        default: full
+        required: true
+  push:
+    branches: [develop]
+    paths: ['.github/requests/develop-ci.txt']
+permissions:
+  contents: read
+concurrency:
+  group: flclashz-develop-core-ci
+  cancel-in-progress: true
+env:
+  GOWORK: 'off'
+  CGO_ENABLED: '0'
+  SKIP_INTEROP_TEST: '1'
+jobs:
+  preflight:
+    if: github.repository == 'geliopat/Clash.Meta' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    outputs:
+      scope: ${{ steps.review.outputs.scope }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify explicitly reviewed revision and scope
+        id: review
+        env:
+          REQUESTED_SCOPE: ${{ inputs.scope }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          scope="$REQUESTED_SCOPE"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            read -r reviewed scope extra < .github/requests/develop-ci.txt
+            [[ "$reviewed" =~ ^[0-9a-f]{40}$ && -z "${extra:-}" ]]
+            git merge-base --is-ancestor "$reviewed" HEAD
+            git diff --exit-code "$reviewed" HEAD -- . ':(exclude).github/requests/develop-ci.txt'
+          fi
+          [[ "$scope" == full || "$scope" == targeted ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+  native:
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.1'
+          cache: true
+      - name: Targeted native regressions
+        if: needs.preflight.outputs.scope == 'targeted'
+        run: go test -mod=readonly -count=1 -tags with_gvisor -timeout 15m ./constant ./component/resource ./component/geodata ./component/http ./adapter/provider ./adapter/outboundgroup ./component/proxydialer ./config ./hub/executor ./dns ./tunnel/statistic
+      - name: Full native suite
+        if: needs.preflight.outputs.scope == 'full'
+        run: go test -mod=readonly -count=1 -tags with_gvisor -timeout 30m ./...
+  race:
+    needs: preflight
+    if: needs.preflight.outputs.scope == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.1'
+          cache: true
+      - name: Race detector for shared core state
+        run: go test -mod=readonly -race -count=1 -tags with_gvisor -timeout 25m ./component/resource ./component/geodata ./component/http ./adapter/provider ./adapter/outboundgroup ./component/proxydialer ./config ./hub/executor ./dns ./tunnel/statistic
+  acceptance:
+    needs: [preflight, native, race]
+    if: always() && needs.preflight.outputs.scope == 'full'
+    runs-on: ubuntu-24.04
+    env:
+      PREFLIGHT: ${{ needs.preflight.result }}
+      NATIVE: ${{ needs.native.result }}
+      RACE: ${{ needs.race.result }}
+    steps:
+      - run: |
+          test "$PREFLIGHT" = success && test "$NATIVE" = success && test "$RACE" = success
+          echo 'Native develop validation passed; no release was published.' >> "$GITHUB_STEP_SUMMARY"
