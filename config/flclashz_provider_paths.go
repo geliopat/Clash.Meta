@@ -24,6 +24,7 @@ func scopedProviderPathIdentity(path string) (string, os.FileInfo, error) {
 	if err != nil { return "", nil, err }
 	info, err := os.Stat(absolute)
 	if err != nil && !os.IsNotExist(err) { return "", nil, err }
+	if info != nil && !info.Mode().IsRegular() { return "", nil, fmt.Errorf("provider cache is not a regular file: %s", absolute) }
 	current := absolute
 	var missing []string
 	for {

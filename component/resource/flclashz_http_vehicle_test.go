@@ -99,3 +99,22 @@ func TestBoundedHTTPVehicleRejectsInvalidLimit(t *testing.T) {
 		t.Fatal("unbounded host request was allowed")
 	}
 }
+
+func TestProviderDeferredValidatorOnlyPublishedAfterAcceptance(t *testing.T) {
+	const url = "https://example.invalid/provider"
+	v := NewHTTPVehicle(url, "unused", "", nil, time.Second, 16)
+	old := utils.MakeHash([]byte("old"))
+	c := testVehicleETagCache{url: {Hash: old, ETag: "old"}}
+	request := func(context.Context, string, http.Header) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Etag": {"new"}},
+			Body: io.NopCloser(strings.NewReader("new")), ContentLength: 3}, nil
+	}
+	var accept func()
+	_, hash, err := v.readDeferred(context.Background(), old, request, true, func() httpVehicleETagCache { return c }, &accept)
+	if err != nil || accept == nil { t.Fatalf("read: %v", err) }
+	if c[url].ETag != "old" { t.Fatal("unaccepted response changed validator") }
+	accept()
+	if c[url].ETag != "new" || !c[url].Hash.Equal(hash) {
+		t.Fatal("accepted response did not publish validator")
+	}
+}
