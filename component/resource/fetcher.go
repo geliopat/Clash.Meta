@@ -151,7 +151,15 @@ func (f *Fetcher[V]) fetchRemote() (V, bool, error) {
 	f.loadBufMutex.Lock()
 	oldHash := f.hash
 	f.loadBufMutex.Unlock()
-	buf, hash, err := f.vehicle.Read(f.ctx, oldHash)
+	var buf []byte
+	var hash utils.HashType
+	var err error
+	var accept func()
+	if vehicle, ok := f.vehicle.(*HTTPVehicle); ok && C.ProfileGeoDataConfigured() {
+		buf, hash, accept, err = vehicle.readForProvider(f.ctx, oldHash)
+	} else {
+		buf, hash, err = f.vehicle.Read(f.ctx, oldHash)
+	}
 	if err != nil {
 		f.backoff.AddAttempt() // add a failed attempt to backoff
 		return lo.Empty[V](), false, err
@@ -159,7 +167,18 @@ func (f *Fetcher[V]) fetchRemote() (V, bool, error) {
 	if err := f.ctx.Err(); err != nil {
 		return lo.Empty[V](), false, err
 	}
-	return f.loadBuf(buf, hash, f.vehicle.Type() != P.File)
+	value, same, err := f.loadBuf(buf, hash, f.vehicle.Type() != P.File)
+	if err == nil && accept != nil {
+		f.loadBufMutex.Lock()
+		defer f.loadBufMutex.Unlock()
+		if err := f.ctx.Err(); err != nil {
+			return lo.Empty[V](), false, err
+		}
+		if f.hash.Equal(hash) {
+			accept()
+		}
+	}
+	return value, same, err
 }
 
 func (f *Fetcher[V]) SideUpdate(buf []byte) (V, bool, error) {
