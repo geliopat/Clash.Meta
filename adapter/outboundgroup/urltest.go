@@ -31,6 +31,7 @@ type URLTest struct {
 	expectedStatus string
 	tolerance      uint16
 	disableUDP     bool
+	fastProviderVersions []uint32
 	fastNode       C.Proxy
 	fastSingle     *singledo.Single[C.Proxy]
 }
@@ -117,6 +118,22 @@ func (u *URLTest) healthCheck() {
 func (u *URLTest) fast(touch bool) C.Proxy {
 	u.selectionMu.Lock()
 	defer u.selectionMu.Unlock()
+	// A provider replacement invalidates the cached object even if names
+	// are unchanged. Check versions before consulting the timed pick cache.
+	providerChanged := len(u.fastProviderVersions) != len(u.providers)
+	if providerChanged {
+		u.fastProviderVersions = make([]uint32, len(u.providers))
+	}
+	for i, provider := range u.providers {
+		version := provider.Version()
+		if version != u.fastProviderVersions[i] {
+			providerChanged = true
+			u.fastProviderVersions[i] = version
+		}
+	}
+	if providerChanged {
+		u.fastSingle.Reset()
+	}
 	// A rebuilt group starts on its first member, which subscriptions often fill
 	// with a traffic notice; held for the whole cache window, that pick outlasts
 	// the first health check and fails every connection meanwhile. The hold keeps
@@ -140,10 +157,10 @@ func (u *URLTest) fast(touch bool) C.Proxy {
 
 		fast := proxies[0]
 		minDelay := fast.LastDelayForTestUrl(u.testUrl)
-		fastNotExist := true
+		fastNotExist := !sameChainMember(u.fastNode, fast)
 
 		for _, proxy := range proxies[1:] {
-			if u.fastNode != nil && proxy.Name() == u.fastNode.Name() {
+			if sameChainMember(proxy, u.fastNode) {
 				fastNotExist = false
 			}
 
@@ -159,7 +176,7 @@ func (u *URLTest) fast(touch bool) C.Proxy {
 
 		}
 		// tolerance
-		if u.fastNode == nil || fastNotExist || !u.fastNode.AliveForTestUrl(u.testUrl) || u.fastNode.LastDelayForTestUrl(u.testUrl) > fast.LastDelayForTestUrl(u.testUrl)+u.tolerance {
+		if u.fastNode == nil || fastNotExist || !u.fastNode.AliveForTestUrl(u.testUrl) || uint32(u.fastNode.LastDelayForTestUrl(u.testUrl)) > uint32(fast.LastDelayForTestUrl(u.testUrl))+uint32(u.tolerance) {
 			u.fastNode = fast
 		}
 		return u.fastNode, nil

@@ -37,7 +37,6 @@ func ClearAll() {
 		}
 		pending = append(pending, r.defaultResolver)
 	}
-	answeredBy.Clear()
 }
 
 // A policy type added upstream needs a case here, or its clients keep their

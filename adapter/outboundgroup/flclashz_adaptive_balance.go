@@ -62,7 +62,18 @@ func strategyAdaptiveBalance(url string) strategyFn {
 			}
 		}
 		if refresh {
-			if cap(cached) < len(proxies) { cached = make([]candidate,len(proxies)) } else { cached = cached[:len(proxies)] }
+			// Clear the old tail before shrinking: its proxy references otherwise
+			// retain replaced provider adapters for the lifetime of the group.
+			if cap(cached) < len(proxies) {
+				cached = make([]candidate, len(proxies))
+			} else {
+				if len(proxies) < len(cached) {
+					for i := len(proxies); i < len(cached); i++ {
+						cached[i] = candidate{}
+					}
+				}
+				cached = cached[:len(proxies)]
+			}
 			for i,p := range proxies {
 				var history []C.DelayHistory
 				if source, ok := p.(interface{ DelayHistoryForTestUrl(string) []C.DelayHistory }); ok {

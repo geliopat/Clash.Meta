@@ -1,6 +1,9 @@
 package statistic
 
-import "testing"
+import (
+	"sync"
+	"testing"
+)
 
 func TestFlClashZTrafficTotalsAndReset(t *testing.T) {
 	m := &Manager{}
@@ -19,5 +22,27 @@ func TestFlClashZTrafficTotalsAndReset(t *testing.T) {
 		if up, down := m.TotalTraffic(onlyProxy); up != 0 || down != 0 {
 			t.Fatalf("after reset = %d/%d", up, down)
 		}
+	}
+}
+
+func TestMemorySnapshotConcurrentRead(t *testing.T) {
+	m := &Manager{}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := uint64(1); i <= 1000; i++ {
+			m.memory.Store(i)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 1000; i++ {
+			_ = m.Snapshot().Memory
+		}
+	}()
+	wg.Wait()
+	if got := m.Snapshot().Memory; got != 1000 {
+		t.Fatalf("memory snapshot = %d, want 1000", got)
 	}
 }

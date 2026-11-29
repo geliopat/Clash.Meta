@@ -182,3 +182,43 @@ func TestChainHealthSchedulerStopsOnDisable(t *testing.T) {
 	case <-ctx.Done():t.Fatal("disabled scheduler did not stop")
 	}
 }
+
+func TestChainHealthLifecycleSlots(t *testing.T) {
+	h := chainHealthState{enabled: true, epoch: 1}
+	ctx, epoch, stopProbe, err := h.beginProbe(context.Background())
+	if err != nil || epoch != 1 {
+		t.Fatalf("probe start: epoch %d, error %v", epoch, err)
+	}
+	defer stopProbe()
+	if _, _, _, err := h.beginProbe(context.Background()); err == nil {
+		t.Fatal("overlapping probe accepted")
+	}
+	schedule, stopSchedule, err := h.beginSchedule(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stopSchedule()
+	if _, _, err := h.beginSchedule(context.Background()); err == nil {
+		t.Fatal("overlapping scheduler accepted")
+	}
+	h.mu.Lock()
+	h.enabled = false
+	h.epoch++
+	h.probeCancel()
+	h.scheduleCancel()
+	h.mu.Unlock()
+	if !errors.Is(ctx.Err(), context.Canceled) || !errors.Is(schedule.Err(), context.Canceled) {
+		t.Fatal("disable did not cancel active slots")
+	}
+	h.mu.Lock()
+	h.enabled = true
+	h.mu.Unlock()
+	if _, _, _, err := h.beginProbe(context.Background()); err == nil {
+		t.Fatal("cancelled probe still owns slot")
+	}
+	if _, _, err := h.beginSchedule(context.Background()); err == nil {
+		t.Fatal("cancelled scheduler still owns slot")
+	}
+	// Release each slot before a successor is allowed. Cleanup callbacks are
+	// called exactly once by the production callers.
+}

@@ -154,7 +154,8 @@ func (r *Resolver) ExchangeContext(ctx context.Context, m *D.Msg) (msg *D.Msg, e
 	if len(m.Question) == 0 {
 		return nil, errors.New("should have one question at least")
 	}
-	epoch := r.networkGeneration.snapshot()
+	q := m.Question[0]
+	epoch, msg, expireTime, hit, upstream := r.readNetworkCache(q)
 	continueFetch := false
 	defer func() {
 		if continueFetch || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
@@ -166,12 +167,10 @@ func (r *Resolver) ExchangeContext(ctx context.Context, m *D.Msg) (msg *D.Msg, e
 		}
 	}()
 
-	q := m.Question[0]
 	domain := msgToDomain(m)
-	msg, expireTime, hit := getMsgFromCache(r.cache, q)
 	if hit {
 		log.Debugln("[DNS] cache hit %s --> %s, expire at %s", domain, msgToLogString(msg), expireTime.Format("2006-01-02 15:04:05"))
-		r.traceCacheHit(ctx, q, msg)
+		r.traceCacheHit(ctx, q, msg, upstream)
 		now := time.Now()
 		if expireTime.Before(now) {
 			setMsgTTL(msg, uint32(1)) // Continue fetch
@@ -199,7 +198,7 @@ func (r *Resolver) exchangeWithoutCacheAt(ctx context.Context, m *D.Msg, epoch u
 	fn := func() (result *D.Msg, err error) {
 		ctx, cancel := context.WithTimeout(context.Background(), resolver.DefaultDNSTimeout) // reset timeout in singleflight
 		defer cancel()
-		ctx, trace := r.traceExchange(ctx, q, initiator, epoch)
+		ctx, trace := r.traceExchange(ctx, q, initiator)
 		cache := false
 
 		defer func() {
@@ -211,7 +210,7 @@ func (r *Resolver) exchangeWithoutCacheAt(ctx context.Context, m *D.Msg, epoch u
 			}
 
 			if cache {
-				r.networkGeneration.commit(epoch, func() { putMsgToCache(r.cache, q, result) })
+				r.storeNetworkCache(epoch, q, result, trace.upstreamFor(result))
 			}
 		}()
 		defer func() { trace.finish(result, err) }()
@@ -408,8 +407,8 @@ func (r *Resolver) Invalid() bool {
 }
 
 func (r *Resolver) ClearCache() {
-	if r != nil && r.cache != nil {
-		r.cache.Clear()
+	if r != nil {
+		r.clearNetworkCache()
 	}
 }
 
