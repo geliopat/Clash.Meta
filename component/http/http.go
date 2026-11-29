@@ -78,8 +78,9 @@ func HttpRequest(ctx context.Context, url, method string, header map[string][]st
 			if opt.dialer != nil {
 				return opt.dialer.DialContext(ctx, network, address)
 			}
-			if conn, err := inner.HandleTcp(inner.GetTunnel(), address, opt.specialProxy); err == nil {
-				return conn, nil
+			conn, err := DialRoutedDownload(ctx, network, address, opt.specialProxy)
+			if err == nil || opt.requireTunnel {
+				return conn, err
 			}
 			return dialer.DialContext(ctx, network, address)
 		},
@@ -94,6 +95,7 @@ type Option func(opt *option)
 
 type option struct {
 	specialProxy string
+	requireTunnel bool
 	dialer       C.Dialer
 	caOption     ca.Option
 }
@@ -114,4 +116,26 @@ func WithCAOption(caOption ca.Option) Option {
 	return func(opt *option) {
 		opt.caOption = caOption
 	}
+}
+
+// WithRequiredTunnel disables the legacy pre-tunnel direct fallback.
+func WithRequiredTunnel() Option {
+	return func(opt *option) { opt.requireTunnel = true }
+}
+
+// DialRoutedDownload creates an INNER connection, leaving DIRECT versus
+// proxy selection to Mihomo. Never fall back to the system dialer here.
+func DialRoutedDownload(ctx context.Context, network, address, proxy string) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	conn, err := inner.HandleTcp(inner.GetTunnel(), address, proxy)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
 }

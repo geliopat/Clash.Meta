@@ -43,7 +43,7 @@ type Manager struct {
 	proxyUploadTotal   atomic.Int64
 	proxyDownloadTotal atomic.Int64
 	pid                int32
-	memory             stdatomic.Uint64
+	memory             uint64
 }
 
 func (m *Manager) Join(c Tracker) {
@@ -113,7 +113,7 @@ func (m *Manager) Total() (up, down int64) {
 
 func (m *Manager) Memory() uint64 {
 	m.updateMemory()
-	return m.memory.Load()
+	return m.memory
 }
 
 func (m *Manager) Snapshot() *Snapshot {
@@ -126,7 +126,7 @@ func (m *Manager) Snapshot() *Snapshot {
 		UploadTotal:   m.uploadTotal.Load(),
 		DownloadTotal: m.downloadTotal.Load(),
 		Connections:   connections,
-		Memory:        m.memory.Load(),
+		Memory:        m.memory,
 	}
 }
 
@@ -135,7 +135,7 @@ func (m *Manager) updateMemory() {
 	if err != nil {
 		return
 	}
-	m.memory.Store(stat.RSS)
+	m.memory = stat.RSS
 }
 
 func (m *Manager) ResetStatistic() {

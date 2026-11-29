@@ -2,9 +2,11 @@ package dns
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
+	"github.com/metacubex/mihomo/common/lru"
 	"github.com/metacubex/mihomo/component/resolver"
 	icontext "github.com/metacubex/mihomo/context"
 
@@ -38,11 +40,20 @@ func queryInitiator(ctx context.Context) string {
 	return resolver.InitiatorOther
 }
 
-func (r *Resolver) traceCacheHit(ctx context.Context, q D.Question, msg *D.Msg, upstream string) {
+// A cached answer keeps no trace of the upstream that gave it, so that is
+// remembered per resolver and question when the exchange finishes.
+var answeredBy = lru.New[string, string](lru.WithSize[string, string](4096))
+
+func answeredByKey(r *Resolver, q D.Question, epoch uint64) string {
+	return fmt.Sprintf("%p %d %s", r, epoch, q.String())
+}
+
+func (r *Resolver) traceCacheHit(ctx context.Context, q D.Question, msg *D.Msg) {
 	notify := DefaultQueryNotify
 	if notify == nil {
 		return
 	}
+	upstream, _ := answeredBy.Get(answeredByKey(r, q, r.networkGeneration.snapshot()))
 	notify(QueryRecord{
 		Question:  q,
 		Msg:       msg,
@@ -56,8 +67,10 @@ func (r *Resolver) traceCacheHit(ctx context.Context, q D.Question, msg *D.Msg, 
 
 type exchangeTrace struct {
 	notify    QueryNotify
+	resolver  *Resolver
 	question  D.Question
 	initiator string
+	epoch uint64
 	start     time.Time
 
 	mu        sync.Mutex
@@ -67,15 +80,17 @@ type exchangeTrace struct {
 
 type exchangeTraceKey struct{}
 
-func (r *Resolver) traceExchange(ctx context.Context, q D.Question, initiator string) (context.Context, *exchangeTrace) {
+func (r *Resolver) traceExchange(ctx context.Context, q D.Question, initiator string, epoch uint64) (context.Context, *exchangeTrace) {
 	notify := DefaultQueryNotify
 	if notify == nil {
 		return ctx, nil
 	}
 	trace := &exchangeTrace{
 		notify:    notify,
+		resolver:  r,
 		question:  q,
 		initiator: initiator,
+		epoch: epoch,
 		start:     time.Now(),
 		upstreams: map[*D.Msg]string{},
 	}
@@ -104,19 +119,17 @@ func (t *exchangeTrace) finish(msg *D.Msg, err error) {
 		Err:       err,
 	}
 	if err == nil {
-		record.Upstream = t.upstreamFor(msg)
+		t.mu.Lock()
+		record.Upstream = t.upstreams[msg]
+		t.mu.Unlock()
+		if record.Upstream != "" {
+			t.resolver.networkGeneration.commit(t.epoch, func() {
+				answeredBy.Set(answeredByKey(t.resolver, t.question, t.epoch), record.Upstream)
+			})
+		}
 	}
 	t.mu.Lock()
 	record.Stages = append([]string(nil), t.stages...)
 	t.mu.Unlock()
 	t.notify(record)
-}
-
-func (t *exchangeTrace) upstreamFor(msg *D.Msg) string {
-	if t == nil {
-		return ""
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.upstreams[msg]
 }

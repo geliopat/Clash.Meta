@@ -12,11 +12,11 @@ type loader struct {
 }
 
 func (l *loader) LoadGeoSite(list string) ([]*router.Domain, error) {
-	return l.LoadSiteByPath(C.GeositeName, list)
+	return l.LoadSiteByPath(C.GeoDataLoaderName(C.GeoDataSite, C.GeositeName), list)
 }
 
 func (l *loader) LoadGeoIP(country string) ([]*router.CIDR, error) {
-	return l.LoadIPByPath(C.GeoipName, country)
+	return l.LoadIPByPath(C.GeoDataLoaderName(C.GeoDataIP, C.GeoipName), country)
 }
 
 var loaders map[string]func() LoaderImplementation

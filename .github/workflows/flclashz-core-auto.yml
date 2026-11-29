@@ -1,0 +1,272 @@
+name: FlClashZ reviewed Windows core release request
+on:
+  push:
+    branches: [FlClashZ]
+    paths: ['.github/requests/z3-core-build.txt']
+  workflow_dispatch:
+    inputs:
+      client_audit_run:
+        description: Successful explicitly requested z3 core integration or full client validation run ID
+        required: true
+        type: string
+
+permissions:
+  contents: read
+concurrency:
+  group: flclashz-core-release
+  cancel-in-progress: false
+
+env:
+  GO_VERSION: '1.27.1'
+  GOWORK: 'off'
+  PATCH_BASE: '0455d0d28c4526937380505153e65a843d8612e8'
+  PATCH_TIP: 'd6f29e555e63906208d9b5cba098af802126ba24'
+  HOST_SHA: '03c93c9adf1d847be367f1ecd1f3381d6bb25183'
+  ENGINE_AUDIT_RUN: '46128342651'
+  ENGINE_AUDIT_SHA: '7ef919b16710e7cac7886c8b08460a383e2d3db5'
+  CLIENT_AUDIT_RUN: ${{ inputs.client_audit_run }}
+  AUDITED_VERSION: 'v1.19.34-z.3'
+
+jobs:
+  prepare:
+    if: github.repository == 'geliopat/Clash.Meta' && github.ref == 'refs/heads/FlClashZ'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      build: ${{ steps.prepare.outputs.build }}
+      engine: ${{ steps.prepare.outputs.engine }}
+      host: ${{ steps.prepare.outputs.host }}
+      version: ${{ steps.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - name: Verify approved client run and prepare immutable candidate
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "build=false" >> "$GITHUB_OUTPUT"
+          # The native audit and current client integration must pass before a release request.
+          # The client audit uses a public fixture key and never publishes.
+          validation=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ENGINE_AUDIT_RUN")
+          jq -e --arg sha "$ENGINE_AUDIT_SHA" --argjson id "$ENGINE_AUDIT_RUN" 'select(.id == $id and .head_sha == $sha and .head_branch == "candidate/z3-final-engine" and .head_repository.full_name == "geliopat/Clash.Meta" and .event == "push" and .path == ".github/workflows/validate-core-z3-refactor.yml" and .status == "completed" and .conclusion == "success")' <<< "$validation" >/dev/null
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ENGINE_AUDIT_RUN/jobs?per_page=100")
+          jq -e '(.total_count == 6) and ([.jobs[] | select(.status == "completed" and .conclusion == "success") | .name] | sort == ["host-static","native-complete (ubuntu-latest)","native-complete (windows-2022)","race","replay","windows"])' <<< "$jobs" >/dev/null
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            CLIENT_AUDIT_RUN=$(cat .github/requests/z3-core-build.txt)
+          fi
+          [[ "$CLIENT_AUDIT_RUN" =~ ^[1-9][0-9]*$ ]]
+          client_head=$(gh api "repos/geliopat/FlClashZ/git/ref/heads/candidate/z3-final-adapter" --jq .object.sha)
+          validation=$(gh api "repos/geliopat/FlClashZ/actions/runs/$CLIENT_AUDIT_RUN")
+          CLIENT_AUDIT_SHA=$(jq -er .head_sha <<< "$validation")
+          [[ "$CLIENT_AUDIT_SHA" =~ ^[0-9a-f]{40}$ && "$client_head" =~ ^[0-9a-f]{40}$ ]]
+          # Preserve an in-flight test when only its CI trigger definition or
+          # request marker has changed. Any client source change requires a new run.
+          if [[ "$CLIENT_AUDIT_SHA" != "$client_head" ]]; then
+            comparison=$(gh api "repos/geliopat/FlClashZ/compare/$CLIENT_AUDIT_SHA...$client_head")
+            jq -e '.status == "ahead" and .behind_by == 0 and (.files | length < 300) and all(.files[]; .filename == ".github/workflows/full-z3-client-audit.yml" or .filename == ".github/requests/z3-client-test.txt")' <<< "$comparison" >/dev/null
+          fi
+          jq -e --arg sha "$CLIENT_AUDIT_SHA" --argjson id "$CLIENT_AUDIT_RUN" 'select(.id == $id and .head_sha == $sha and .head_branch == "candidate/z3-final-adapter" and .head_repository.full_name == "geliopat/FlClashZ" and (.event == "workflow_dispatch" or .event == "push") and .path == ".github/workflows/full-z3-client-audit.yml")' <<< "$validation" >/dev/null
+          if ! jq -e '.status == "completed" and .conclusion == "success"' <<< "$validation" >/dev/null; then
+            echo '::error::Current client validation has not passed; no release request.'
+            exit 1
+          fi
+          jobs=$(gh api "repos/geliopat/FlClashZ/actions/runs/$CLIENT_AUDIT_RUN/jobs?per_page=100")
+          jq -e '(.total_count == 1) and ([.jobs[] | select(.status == "completed" and .conclusion == "success") | .name] == ["windows-client"])' <<< "$jobs" >/dev/null
+          # A successful job must have actually run all core integration gates.
+          jq -e '
+            .jobs[0].steps as $steps |
+            (["Build exact reviewed candidate","Verify live IPC on the exact binary to be staged","Sign isolated fixture (public test key only)","Full Go adapter suite","Full Rust Helper and Zapret tests","Privileged staging, tamper rejection and live IPC","Analyze all Dart sources"] - [$steps[] | select(.conclusion == "success") | .name] | length == 0)
+            and ([$steps[] | select(.conclusion == "success" and (.name == "Core integration Flutter suite" or .name == "Full Flutter test suite"))] | length == 1)
+          ' <<< "$jobs" >/dev/null
+          # Bind the evidence to both source revisions, not just a green run.
+          for input in "$ENGINE_AUDIT_SHA" "$CLIENT_AUDIT_SHA"; do
+            if [[ "$input" == "$ENGINE_AUDIT_SHA" ]]; then
+              audit_repo="$GITHUB_REPOSITORY"
+              audit_path=".github/workflows/validate-core-z3-refactor.yml"
+            else
+              audit_repo="geliopat/FlClashZ"
+              audit_path=".github/workflows/full-z3-client-audit.yml"
+            fi
+            audit=$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/$audit_repo/contents/$audit_path?ref=$input")
+            grep -Fx "  ENGINE_SHA: '$PATCH_TIP'" <<< "$audit"
+            grep -Fx "  HOST_SHA: '$HOST_SHA'" <<< "$audit"
+            grep -Fx "  CORE_VERSION: '$AUDITED_VERSION'" <<< "$audit"
+          done
+          root=$(gh api "repos/geliopat/FlClashZ/commits/$HOST_SHA" --jq .commit.tree.sha)
+          client_root=$(gh api "repos/geliopat/FlClashZ/commits/$CLIENT_AUDIT_SHA" --jq .commit.tree.sha)
+          for path in core build_config.yaml; do
+            expected=$(gh api "repos/geliopat/FlClashZ/git/trees/$root" --jq ".tree[] | select(.path == \"$path\") | .sha")
+            actual=$(gh api "repos/geliopat/FlClashZ/git/trees/$client_root" --jq ".tree[] | select(.path == \"$path\") | .sha")
+            [[ "$expected" =~ ^[0-9a-f]{40}$ && "$expected" == "$actual" ]]
+          done
+          core_tree=$(gh api "repos/geliopat/FlClashZ/git/trees/$root" --jq '.tree[] | select(.path == "core") | .sha')
+          third_party=$(gh api "repos/geliopat/FlClashZ/git/trees/$core_tree" --jq '.tree[] | select(.path == "third_party") | .sha')
+          [[ "$(gh api "repos/geliopat/FlClashZ/git/trees/$third_party" --jq '.tree[] | select(.path == "mihomo" and .mode == "160000") | .sha')" == "$PATCH_TIP" ]]
+          # No upstream synchronization or new source selection during release.
+          # Local patch replay creates commits but never pushes.
+          git config user.name "FlClashZ CI"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config core.hooksPath /dev/null
+          tag="${AUDITED_VERSION%-z.*}"
+          base="$PATCH_BASE"
+          git fetch --no-tags https://github.com/MetaCubeX/mihomo.git "refs/tags/$tag"
+          [[ "$(git rev-parse FETCH_HEAD^{commit})" == "$base" ]]
+          git merge-base --is-ancestor "$base" "$PATCH_TIP"
+          python tools/replay-flclashz-core.py --tag "$tag" --upstream-sha "$base" \
+            --branch "candidate/auto-audited-$PATCH_TIP" --worktree "$RUNNER_TEMP/core-candidate" \
+            --old-base "$PATCH_BASE" --old-tip "$PATCH_TIP"
+          replayed=$(git -C "$RUNNER_TEMP/core-candidate" rev-parse HEAD)
+          git diff --exit-code "$PATCH_TIP" "$replayed" -- . ':!docs/flclashz-patch-stack.md'
+          engine="$PATCH_TIP"
+          # Never publish the same engine/host twice. Reserve a version above
+          # all existing core tags, including the manual release workflow.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name | startswith("flclashz-core-v")) | .tag_name' > "$RUNNER_TEMP/core-tags"
+          # /releases/latest returns 404 on a repository without releases.
+          latest=''
+          if latest_response=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" 2>"$RUNNER_TEMP/latest-error"); then
+            latest=$(jq -er '.tag_name' <<< "$latest_response")
+          elif ! grep -Fq '(HTTP 404)' "$RUNNER_TEMP/latest-error"; then
+            cat "$RUNNER_TEMP/latest-error" >&2
+            exit 1
+          fi
+          if [[ "$latest" == flclashz-core-v* ]]; then
+            mkdir -p "$RUNNER_TEMP/latest-core"
+            gh release download "$latest" --pattern core-manifest.json --dir "$RUNNER_TEMP/latest-core"
+            if jq -e --arg engine "$engine" --arg host "$HOST_SHA" '.engineRevision == $engine and .hostRevision == $host' "$RUNNER_TEMP/latest-core/core-manifest.json" >/dev/null; then
+              echo "This engine and adapter are already published." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          version=$(python - "$tag" "$RUNNER_TEMP/core-tags" <<'PY'
+          import re, sys
+          from pathlib import Path
+          base = tuple(map(int, sys.argv[1][1:].split(".")))
+          n = 0
+          for line in Path(sys.argv[2]).read_text().splitlines():
+              m = re.fullmatch(r"flclashz-core-v(\d+)\.(\d+)\.(\d+)-z\.(\d+)", line)
+              if not m:
+                  continue
+              other = tuple(map(int, m.groups()[:3]))
+              if other > base:
+                  raise SystemExit("Refusing to publish a downgrade")
+              if other == base:
+                  n = max(n, int(m[4]))
+          print(f"{sys.argv[1]}-z.{n+1}")
+          PY
+          )
+          [[ "$version" == "$AUDITED_VERSION" ]] || { echo '::error::Computed version differs from audited version.'; exit 1; }
+          printf 'engine=%s\nhost=%s\nversion=%s\nbuild=true\n' "$engine" "$HOST_SHA" "$version" >> "$GITHUB_OUTPUT"
+          printf 'Candidate: %s\nAdapter: %s\nVersion: %s\n' "$engine" "$HOST_SHA" "$version" >> "$GITHUB_STEP_SUMMARY"
+
+  windows:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      ENGINE_SHA: ${{ needs.prepare.outputs.engine }}
+      HOST_SHA: ${{ needs.prepare.outputs.host }}
+      CORE_VERSION: ${{ needs.prepare.outputs.version }}
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          path: validation
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: geliopat/FlClashZ
+          ref: ${{ needs.prepare.outputs.host }}
+          path: host
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.engine }}
+          path: host/core/third_party/mihomo
+          persist-credentials: false
+      - name: Verify candidate and adapter
+        shell: pwsh
+        working-directory: host
+        run: |
+          if ((git rev-parse HEAD).Trim() -cne $env:HOST_SHA) { throw 'Host revision mismatch' }
+          if ((git rev-parse HEAD:core/third_party/mihomo).Trim() -cne $env:ENGINE_SHA) { throw 'Host gitlink mismatch' }
+          if ((git -C core/third_party/mihomo rev-parse HEAD).Trim() -cne $env:ENGINE_SHA) { throw 'Engine revision mismatch' }
+          $cfg = Get-Content build_config.yaml -Raw
+          if ($cfg -notmatch '(?m)^tags: with_gvisor\s*$' -or $cfg -notmatch '(?m)^go_ldflags: "-w -s"\s*$') { throw 'Review changed build flags' }
+          if ((Get-Content core/go.mod -Raw) -notmatch '(?m)^replace github.com/metacubex/mihomo => ./third_party/mihomo\s*$') { throw 'Unexpected Mihomo module replacement' }
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: |
+            host/core/go.sum
+            host/core/third_party/mihomo/go.sum
+      - name: Test adapter and native patches
+        working-directory: host/core
+        shell: pwsh
+        run: |
+          go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Host core tests failed' }
+          go test -mod=readonly -count=1 -tags with_gvisor -timeout 10m github.com/metacubex/mihomo/adapter github.com/metacubex/mihomo/adapter/provider github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/dns github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp
+          if ($LASTEXITCODE -ne 0) { throw 'Native tests failed' }
+      - name: Build and verify independent executable
+        working-directory: host/core
+        shell: pwsh
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          GOAMD64: v1
+        run: |
+          $upstream = $env:CORE_VERSION.Split('-')[0]
+          $output = Join-Path $env:GITHUB_WORKSPACE 'core-dist'
+          New-Item -ItemType Directory -Force $output | Out-Null
+          $exe = Join-Path $output 'FlClashCore.exe'
+          $flags = "-w -s -X github.com/metacubex/mihomo/constant.Version=$upstream -X main.releaseVersion=$env:CORE_VERSION -X main.engineRevision=$env:ENGINE_SHA -X main.hostRevision=$env:HOST_SHA"
+          go build -mod=readonly -trimpath -tags with_gvisor "-ldflags=$flags" -o $exe ./cmd/core
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          $raw = & $exe --core-info
+          if ($LASTEXITCODE -ne 0) { throw 'Core info failed' }
+          $info = $raw | ConvertFrom-Json
+          if ($info.product -cne 'FlClashZ-core' -or $info.version -cne $env:CORE_VERSION -or $info.mihomoVersion -cne $upstream -or $info.engineRevision -cne $env:ENGINE_SHA -or $info.hostRevision -cne $env:HOST_SHA -or $info.ipcRevision -ne 1 -or $info.os -cne 'windows' -or $info.arch -cne 'amd64') { throw 'Incompatible identity' }
+          $raw | Set-Content -Encoding utf8NoBOM (Join-Path $output 'core-info.json')
+          & (Join-Path $env:GITHUB_WORKSPACE 'validation/tools/test-core-ipc.ps1') -Exe $exe -Version $env:CORE_VERSION -Engine $env:ENGINE_SHA -HostRevision $env:HOST_SHA
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: core-release-request
+          path: core-dist/
+          if-no-files-found: error
+
+  race:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: geliopat/FlClashZ
+          ref: ${{ needs.prepare.outputs.host }}
+          path: host
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.engine }}
+          path: host/core/third_party/mihomo
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: host/core/go.sum
+      - name: Verify targeted race regressions
+        working-directory: host/core
+        run: go test -mod=readonly -race -count=1 -tags with_gvisor -timeout 10m -run '^(TestClosedFlow|TestExpiredBusyTransport|TestChain|TestNativeDiagnostics|TestXHTTPDial|TestXHTTPConn|TestAdaptiveDelayScore|TestNetworkGeneration|TestDNSStages)' . github.com/metacubex/mihomo/adapter github.com/metacubex/mihomo/tunnel/statistic github.com/metacubex/mihomo/transport/xhttp github.com/metacubex/mihomo/component/proxydialer github.com/metacubex/mihomo/adapter/outboundgroup github.com/metacubex/mihomo/dns
