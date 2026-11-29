@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/metacubex/mihomo/common/utils"
@@ -38,6 +39,7 @@ type Fetcher[V any] struct {
 	loadBufMutex sync.Mutex
 	backoff      slowdown.Backoff
 	refresh      scopedFetcherRefresh[V]
+	initialRemoteChecked atomic.Bool
 }
 
 func (f *Fetcher[V]) Name() string {
@@ -110,6 +112,9 @@ func (f *Fetcher[V]) Initial() (V, error) {
 
 	// parse local file error, fallback to remote
 	contents, _, updateErr := f.Update()
+	if updateErr == nil && C.ProfileGeoDataConfigured() && f.vehicle.Type() == P.HTTP {
+		f.initialRemoteChecked.Store(true)
+	}
 
 	// start the pull loop even if f.Update() failed
 	err := f.startPullLoop(false)
@@ -124,7 +129,15 @@ func (f *Fetcher[V]) Initial() (V, error) {
 	return contents, nil
 }
 
+// ConsumeInitialRemoteCheck credits a successful remote initialization to
+// the first automatic host selection/subscription pass only. Cached loads
+// and failed downloads never grant credit; later checks remain explicit.
+func (f *Fetcher[V]) ConsumeInitialRemoteCheck() bool {
+	return f.ctx.Err() == nil && f.initialRemoteChecked.Swap(false)
+}
+
 func (f *Fetcher[V]) Update() (V, bool, error) {
+	f.initialRemoteChecked.Store(false)
 	if C.ProfileGeoDataConfigured() && f.vehicle.Type() == P.HTTP {
 		return f.refresh.run(f.ctx, f.fetchRemote)
 	}
@@ -150,6 +163,7 @@ func (f *Fetcher[V]) fetchRemote() (V, bool, error) {
 }
 
 func (f *Fetcher[V]) SideUpdate(buf []byte) (V, bool, error) {
+	f.initialRemoteChecked.Store(false)
 	return f.loadBuf(buf, utils.MakeHash(buf), true)
 }
 
