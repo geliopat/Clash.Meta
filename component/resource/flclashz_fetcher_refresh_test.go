@@ -123,3 +123,22 @@ func TestScopedHTTPVehicleWriteReplacesAndCleansStaging(t *testing.T) {
 		t.Fatalf("staging residue = %v, %v", entries, err)
 	}
 }
+
+func TestInitialRemoteCheckCreditIsSingleUseAndCanceled(t *testing.T) {
+	v := &canceledFetcherVehicle{path: filepath.Join(t.TempDir(), "provider.yaml")}
+	f := NewFetcher("initial", time.Hour, v, nil, func(data []byte) (string, error) {
+		return string(data), nil
+	}, nil)
+	if f.ConsumeInitialRemoteCheck() {
+		t.Fatal("cached initialization granted remote credit")
+	}
+	f.initialRemoteChecked.Store(true)
+	if !f.ConsumeInitialRemoteCheck() || f.ConsumeInitialRemoteCheck() {
+		t.Fatal("remote credit must be consumed only once")
+	}
+	f.initialRemoteChecked.Store(true)
+	if err := f.Close(); err != nil { t.Fatal(err) }
+	if f.ConsumeInitialRemoteCheck() {
+		t.Fatal("retired fetcher granted remote credit")
+	}
+}
