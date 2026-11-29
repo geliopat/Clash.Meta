@@ -2,6 +2,7 @@ package resource
 
 import (
 	"context"
+	"errors"
 	"sync"
 )
 
@@ -37,12 +38,17 @@ func (r *scopedFetcherRefresh[V]) run(ctx context.Context, fetch func() (V, bool
 	attempt := &scopedFetcherAttempt[V]{done: make(chan struct{})}
 	r.current = attempt
 	r.mu.Unlock()
+	completed := false
 	defer func() {
+		if !completed {
+			attempt.err = errors.New("provider refresh interrupted")
+		}
 		r.mu.Lock()
 		r.current = nil
 		close(attempt.done)
 		r.mu.Unlock()
 	}()
 	attempt.value, attempt.same, attempt.err = fetch()
+	completed = true
 	return attempt.value, attempt.same, attempt.err
 }

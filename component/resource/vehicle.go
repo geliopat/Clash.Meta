@@ -114,6 +114,9 @@ func (h *HTTPVehicle) Proxy() string {
 }
 
 func (h *HTTPVehicle) Write(buf []byte) error {
+	if C.ProfileGeoDataConfigured() {
+		return writeScopedHTTPVehicle(h.path, buf)
+	}
 	return safeWrite(h.path, buf)
 }
 
@@ -133,13 +136,14 @@ type httpVehicleETagCache interface {
 }
 
 func (h *HTTPVehicle) Read(ctx context.Context, oldHash utils.HashType) ([]byte, utils.HashType, error) {
+	scoped := C.ProfileGeoDataConfigured()
 	return h.read(ctx, oldHash, func(ctx context.Context, url string, header http.Header) (*http.Response, error) {
 		options := []mihomoHttp.Option{mihomoHttp.WithSpecialProxy(h.proxy)}
-		if C.ProfileGeoDataConfigured() {
+		if scoped {
 			options = append(options, mihomoHttp.WithRequiredTunnel())
 		}
 		return mihomoHttp.HttpRequest(ctx, url, http.MethodGet, header, nil, options...)
-	}, false, currentHTTPVehicleETagCache)
+	}, scoped && h.sizeLimit > 0 && h.sizeLimit < math.MaxInt64, currentHTTPVehicleETagCache)
 }
 
 // ReadWithRequest is the bounded, non-truncating variant for host-managed
