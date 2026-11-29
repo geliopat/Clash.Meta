@@ -6,10 +6,12 @@ import (
 	"io/fs"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/component/slowdown"
+	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/log"
 
@@ -28,6 +30,7 @@ type Fetcher[V any] struct {
 	vehicle      P.Vehicle
 	bundleFile   BundleFile
 	updatedAt    time.Time
+	updatedAtMu  sync.RWMutex
 	hash         utils.HashType
 	parser       Parser[V]
 	interval     time.Duration
@@ -35,6 +38,8 @@ type Fetcher[V any] struct {
 	watcher      *fswatch.Watcher
 	loadBufMutex sync.Mutex
 	backoff      slowdown.Backoff
+	refresh      scopedFetcherRefresh[V]
+	initialRemoteChecked atomic.Bool
 }
 
 func (f *Fetcher[V]) Name() string {
@@ -50,7 +55,15 @@ func (f *Fetcher[V]) VehicleType() P.VehicleType {
 }
 
 func (f *Fetcher[V]) UpdatedAt() time.Time {
+	f.updatedAtMu.RLock()
+	defer f.updatedAtMu.RUnlock()
 	return f.updatedAt
+}
+
+func (f *Fetcher[V]) setUpdatedAt(at time.Time) {
+	f.updatedAtMu.Lock()
+	f.updatedAt = at
+	f.updatedAtMu.Unlock()
 }
 
 func (f *Fetcher[V]) Initial() (V, error) {
@@ -59,7 +72,7 @@ func (f *Fetcher[V]) Initial() (V, error) {
 		buf, err := os.ReadFile(f.vehicle.Path())
 		modTime := stat.ModTime()
 		contents, _, err := f.loadBuf(buf, utils.MakeHash(buf), false)
-		f.updatedAt = modTime // reset updatedAt to file's modTime
+		f.setUpdatedAt(modTime) // reset updatedAt to file's modTime
 
 		if err == nil {
 			err = f.startPullLoop(time.Since(modTime) > f.interval)
@@ -81,7 +94,7 @@ func (f *Fetcher[V]) Initial() (V, error) {
 				modTime = stat.ModTime()
 			}
 			contents, _, err := f.loadBuf(buf, utils.MakeHash(buf), true)
-			f.updatedAt = modTime // reset updatedAt to file's modTime
+			f.setUpdatedAt(modTime) // reset updatedAt to file's modTime
 
 			if err == nil {
 				log.Infoln("[Provider] %s extract successful from bundle file", f.Name())
@@ -99,6 +112,9 @@ func (f *Fetcher[V]) Initial() (V, error) {
 
 	// parse local file error, fallback to remote
 	contents, _, updateErr := f.Update()
+	if updateErr == nil && C.ProfileGeoDataConfigured() && f.vehicle.Type() == P.HTTP {
+		f.initialRemoteChecked.Store(true)
+	}
 
 	// start the pull loop even if f.Update() failed
 	err := f.startPullLoop(false)
@@ -113,29 +129,76 @@ func (f *Fetcher[V]) Initial() (V, error) {
 	return contents, nil
 }
 
+// ConsumeInitialRemoteCheck credits a successful remote initialization to
+// the first automatic host selection/subscription pass only. Cached loads
+// and failed downloads never grant credit; later checks remain explicit.
+func (f *Fetcher[V]) ConsumeInitialRemoteCheck() bool {
+	return f.ctx.Err() == nil && f.initialRemoteChecked.Swap(false)
+}
+
 func (f *Fetcher[V]) Update() (V, bool, error) {
-	buf, hash, err := f.vehicle.Read(f.ctx, f.hash)
+	f.initialRemoteChecked.Store(false)
+	if C.ProfileGeoDataConfigured() && f.vehicle.Type() == P.HTTP {
+		return f.refresh.run(f.ctx, f.fetchRemote)
+	}
+	return f.fetchRemote()
+}
+
+func (f *Fetcher[V]) fetchRemote() (V, bool, error) {
+	if err := f.ctx.Err(); err != nil {
+		return lo.Empty[V](), false, err
+	}
+	f.loadBufMutex.Lock()
+	oldHash := f.hash
+	f.loadBufMutex.Unlock()
+	var buf []byte
+	var hash utils.HashType
+	var err error
+	var accept func()
+	if vehicle, ok := f.vehicle.(*HTTPVehicle); ok && C.ProfileGeoDataConfigured() {
+		buf, hash, accept, err = vehicle.readForProvider(f.ctx, oldHash)
+	} else {
+		buf, hash, err = f.vehicle.Read(f.ctx, oldHash)
+	}
 	if err != nil {
 		f.backoff.AddAttempt() // add a failed attempt to backoff
 		return lo.Empty[V](), false, err
 	}
-	return f.loadBuf(buf, hash, f.vehicle.Type() != P.File)
+	if err := f.ctx.Err(); err != nil {
+		return lo.Empty[V](), false, err
+	}
+	value, same, err := f.loadBuf(buf, hash, f.vehicle.Type() != P.File)
+	if err == nil && accept != nil {
+		f.loadBufMutex.Lock()
+		defer f.loadBufMutex.Unlock()
+		if err := f.ctx.Err(); err != nil {
+			return lo.Empty[V](), false, err
+		}
+		if f.hash.Equal(hash) {
+			accept()
+		}
+	}
+	return value, same, err
 }
 
 func (f *Fetcher[V]) SideUpdate(buf []byte) (V, bool, error) {
+	f.initialRemoteChecked.Store(false)
 	return f.loadBuf(buf, utils.MakeHash(buf), true)
 }
 
 func (f *Fetcher[V]) loadBuf(buf []byte, hash utils.HashType, updateFile bool) (V, bool, error) {
 	f.loadBufMutex.Lock()
 	defer f.loadBufMutex.Unlock()
+	if err := f.ctx.Err(); err != nil {
+		return lo.Empty[V](), false, err
+	}
 
 	now := time.Now()
 	if f.hash.Equal(hash) {
-		if updateFile {
+		if updateFile && !(C.ProfileGeoDataConfigured() && f.vehicle.Type() == P.HTTP) {
 			_ = os.Chtimes(f.vehicle.Path(), now, now)
 		}
-		f.updatedAt = now
+		f.setUpdatedAt(now)
 		f.backoff.Reset() // no error, reset backoff
 		return lo.Empty[V](), true, nil
 	}
@@ -151,12 +214,15 @@ func (f *Fetcher[V]) loadBuf(buf []byte, hash utils.HashType, updateFile bool) (
 	}
 	f.backoff.Reset() // no error, reset backoff
 
+	if err := f.ctx.Err(); err != nil {
+		return lo.Empty[V](), false, err
+	}
 	if updateFile {
 		if err = f.vehicle.Write(buf); err != nil {
 			return lo.Empty[V](), false, err
 		}
 	}
-	f.updatedAt = now
+	f.setUpdatedAt(now)
 	f.hash = hash
 
 	if f.onUpdate != nil {
@@ -168,6 +234,9 @@ func (f *Fetcher[V]) loadBuf(buf []byte, hash utils.HashType, updateFile bool) (
 
 func (f *Fetcher[V]) Close() error {
 	f.ctxCancel()
+	// Fence any installation already admitted before cancellation.
+	f.loadBufMutex.Lock()
+	f.loadBufMutex.Unlock()
 	if f.watcher != nil {
 		_ = f.watcher.Close()
 	}
@@ -175,12 +244,16 @@ func (f *Fetcher[V]) Close() error {
 }
 
 func (f *Fetcher[V]) pullLoop(forceUpdate bool) {
-	initialInterval := f.interval - time.Since(f.updatedAt)
+	initialInterval := f.interval - time.Since(f.UpdatedAt())
 	if initialInterval > f.interval {
 		initialInterval = f.interval
 	}
 
-	if forceUpdate {
+	if C.ProfileGeoDataConfigured() && f.vehicle.Type() == P.HTTP {
+		// The host checks on selection/subscription. Do not launch a second
+		// initial request just because the existing cache is old.
+		initialInterval = f.interval
+	} else if forceUpdate {
 		log.Warnln("[Provider] %s not updated for a long time, force refresh", f.Name())
 		f.updateWithLog()
 	}
@@ -195,6 +268,13 @@ func (f *Fetcher[V]) pullLoop(forceUpdate bool) {
 	for {
 		select {
 		case <-timer.C:
+			if C.ProfileGeoDataConfigured() && f.vehicle.Type() == P.HTTP && f.backoff.Attempt() == 0 {
+				remaining := f.interval - time.Since(f.UpdatedAt())
+				if remaining > 0 && remaining <= f.interval {
+					timer.Reset(remaining)
+					continue
+				}
+			}
 			f.updateWithLog()
 			interval := f.interval
 			if attempt := f.backoff.Attempt(); attempt > 0 { // f.Update() was failed, decrease the interval from backoff to achieve fast retry

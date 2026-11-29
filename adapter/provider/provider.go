@@ -21,7 +21,6 @@ import (
 	"github.com/metacubex/mihomo/tunnel/statistic"
 
 	"github.com/dlclark/regexp2"
-	"github.com/metacubex/http"
 )
 
 const (
@@ -125,6 +124,9 @@ type proxySetProvider struct {
 	baseProvider
 	*resource.Fetcher[[]C.Proxy]
 	subscriptionInfo *SubscriptionInfo
+	subscriptionMu sync.RWMutex
+	subscriptionClosed bool
+	subscriptionKey string
 }
 
 func (pp *proxySetProvider) MarshalJSON() ([]byte, error) {
@@ -136,7 +138,7 @@ func (pp *proxySetProvider) MarshalJSON() ([]byte, error) {
 		TestUrl:          pp.healthCheck.url,
 		ExpectedStatus:   pp.healthCheck.expectedStatus.String(),
 		UpdatedAt:        pp.UpdatedAt(),
-		SubscriptionInfo: pp.subscriptionInfo,
+		SubscriptionInfo: pp.currentSubscriptionInfo(),
 	})
 }
 
@@ -157,9 +159,13 @@ func (pp *proxySetProvider) Initial() error {
 	if err != nil {
 		return err
 	}
-	if subscriptionInfo := cachefile.Cache().GetSubscriptionInfo(pp.Name()); subscriptionInfo != "" {
-		pp.subscriptionInfo = NewSubscriptionInfo(subscriptionInfo)
+	pp.subscriptionMu.Lock()
+	if !pp.subscriptionClosed {
+		if subscriptionInfo := cachefile.Cache().GetSubscriptionInfo(pp.subscriptionKey); subscriptionInfo != "" {
+			pp.subscriptionInfo = NewSubscriptionInfo(subscriptionInfo)
+		}
 	}
+	pp.subscriptionMu.Unlock()
 	pp.closeAllConnections()
 	return nil
 }
@@ -177,8 +183,12 @@ func (pp *proxySetProvider) closeAllConnections() {
 }
 
 func (pp *proxySetProvider) Close() error {
+	pp.subscriptionMu.Lock()
+	pp.subscriptionClosed = true
+	pp.subscriptionMu.Unlock()
+	err := pp.Fetcher.Close()
 	_ = pp.baseProvider.Close()
-	return pp.Fetcher.Close()
+	return err
 }
 
 func NewProxySetProvider(name string, interval time.Duration, payload []map[string]any, parser resource.Parser[[]C.Proxy], vehicle P.Vehicle, hc *HealthCheck) (*ProxySetProvider, error) {
@@ -207,13 +217,9 @@ func NewProxySetProvider(name string, interval time.Duration, payload []map[stri
 
 	fetcher := resource.NewFetcher[[]C.Proxy](name, interval, vehicle, nil, parser, pd.setProxies)
 	pd.Fetcher = fetcher
+	pd.subscriptionKey = subscriptionInfoCacheKey(C.ProfileGeoDataID(), name, vehicle)
 	if httpVehicle, ok := vehicle.(*resource.HTTPVehicle); ok {
-		httpVehicle.SetInRead(func(resp *http.Response) {
-			if subscriptionInfo := resp.Header.Get("subscription-userinfo"); subscriptionInfo != "" {
-				cachefile.Cache().SetSubscriptionInfo(name, subscriptionInfo)
-				pd.subscriptionInfo = NewSubscriptionInfo(subscriptionInfo)
-			}
-		})
+		httpVehicle.SetInRead(pd.readSubscriptionInfo)
 	}
 
 	wrapper := &ProxySetProvider{pd}
