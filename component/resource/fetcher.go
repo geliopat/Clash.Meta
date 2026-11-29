@@ -10,6 +10,7 @@ import (
 
 	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/component/slowdown"
+	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/log"
 
@@ -35,6 +36,7 @@ type Fetcher[V any] struct {
 	watcher      *fswatch.Watcher
 	loadBufMutex sync.Mutex
 	backoff      slowdown.Backoff
+	refresh      scopedFetcherRefresh[V]
 }
 
 func (f *Fetcher[V]) Name() string {
@@ -114,9 +116,25 @@ func (f *Fetcher[V]) Initial() (V, error) {
 }
 
 func (f *Fetcher[V]) Update() (V, bool, error) {
-	buf, hash, err := f.vehicle.Read(f.ctx, f.hash)
+	if C.ProfileGeoDataConfigured() && f.vehicle.Type() == P.HTTP {
+		return f.refresh.run(f.ctx, f.fetchRemote)
+	}
+	return f.fetchRemote()
+}
+
+func (f *Fetcher[V]) fetchRemote() (V, bool, error) {
+	if err := f.ctx.Err(); err != nil {
+		return lo.Empty[V](), false, err
+	}
+	f.loadBufMutex.Lock()
+	oldHash := f.hash
+	f.loadBufMutex.Unlock()
+	buf, hash, err := f.vehicle.Read(f.ctx, oldHash)
 	if err != nil {
 		f.backoff.AddAttempt() // add a failed attempt to backoff
+		return lo.Empty[V](), false, err
+	}
+	if err := f.ctx.Err(); err != nil {
 		return lo.Empty[V](), false, err
 	}
 	return f.loadBuf(buf, hash, f.vehicle.Type() != P.File)
@@ -129,6 +147,9 @@ func (f *Fetcher[V]) SideUpdate(buf []byte) (V, bool, error) {
 func (f *Fetcher[V]) loadBuf(buf []byte, hash utils.HashType, updateFile bool) (V, bool, error) {
 	f.loadBufMutex.Lock()
 	defer f.loadBufMutex.Unlock()
+	if err := f.ctx.Err(); err != nil {
+		return lo.Empty[V](), false, err
+	}
 
 	now := time.Now()
 	if f.hash.Equal(hash) {
@@ -151,6 +172,9 @@ func (f *Fetcher[V]) loadBuf(buf []byte, hash utils.HashType, updateFile bool) (
 	}
 	f.backoff.Reset() // no error, reset backoff
 
+	if err := f.ctx.Err(); err != nil {
+		return lo.Empty[V](), false, err
+	}
 	if updateFile {
 		if err = f.vehicle.Write(buf); err != nil {
 			return lo.Empty[V](), false, err
@@ -168,6 +192,9 @@ func (f *Fetcher[V]) loadBuf(buf []byte, hash utils.HashType, updateFile bool) (
 
 func (f *Fetcher[V]) Close() error {
 	f.ctxCancel()
+	// Fence any installation already admitted before cancellation.
+	f.loadBufMutex.Lock()
+	f.loadBufMutex.Unlock()
 	if f.watcher != nil {
 		_ = f.watcher.Close()
 	}
