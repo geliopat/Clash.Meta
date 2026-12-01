@@ -4,59 +4,64 @@
 
 # Clash.Meta — FlClashZ Core
 
-**Независимое ядро FlClashZ на базе Mihomo / Independent Mihomo-based FlClashZ core**
+**Основное ядро FlClashZ на базе Mihomo с собственными доработками**
 
-[![Core release](https://img.shields.io/github/v/release/geliopat/Clash.Meta?style=flat-square&label=Core)](https://github.com/geliopat/Clash.Meta/releases/latest) [![License](https://img.shields.io/github/license/geliopat/Clash.Meta?style=flat-square)](LICENSE)
+**Русский** · [English](README_EN.md)
 
-[Клиент FlClashZ для Windows / FlClashZ Windows client](https://github.com/geliopat/FlClashZ)
+[![Core release](https://img.shields.io/github/v/release/geliopat/Clash.Meta?style=flat-square&label=Core)](https://github.com/geliopat/Clash.Meta/releases/latest) ![Downloads](https://img.shields.io/github/downloads/geliopat/Clash.Meta/total?style=flat-square) [![License](https://img.shields.io/github/license/geliopat/Clash.Meta?style=flat-square)](LICENSE)
+
+[Клиент FlClashZ для Windows](https://github.com/geliopat/FlClashZ)
+
+[Документация Mihomo](https://wiki.metacubex.one/) · [Пример конфигурации](https://github.com/MetaCubeX/mihomo/blob/Alpha/docs/config.yaml) · [Веб-панель](https://github.com/MetaCubeX/metacubexd) · [Сборки](https://github.com/geliopat/Clash.Meta/actions)
 
 </div>
 
-## Русский
+Clash.Meta — основной сетевой движок FlClashZ. Разрабатывается на базе Mihomo, содержит собственные изменения движка и используется вместе с Go-адаптером клиента. Ядро имеет независимый цикл выпуска; целевая платформа готовых сборок FlClashZ Core — Windows x64.
 
-Основное ядро проекта FlClashZ. Разрабатывается и выпускается отдельно от клиента. Поддерживает прокси-протоколы Mihomo, TUN, DNS, правила маршрутизации, группы и провайдеры.
+## Возможности
 
-- Целевая платформа независимых релизов: Windows x64.
-- Собственные ревизии ядра Z и подписанные обновления через совместимый клиент.
-- Ревизия Z6 интегрирует Mihomo Alpha с изменениями Z5 и сохраняет IPC revision 1 для клиента 1.2.1.
-- В релиз ядра входят `FlClashCore.exe` и `core-manifest.json`.
+| Компонент | Назначение |
+| --- | --- |
+| Протоколы | VLESS, VMess, Shadowsocks, Trojan, Snell, TUIC, Hysteria |
+| Входящие подключения | HTTP/SOCKS с аутентификацией, TUN |
+| DNS | DoH, DoT, fake-ip |
+| Маршрутизация | Правила по доменам, IP, GEOIP и процессам |
+| Группы прокси | Выбор узла, автоматический выбор по задержке, балансировка, резервирование |
+| Провайдеры | Удалённые списки узлов и правил (proxy-providers, rule-providers) |
+| Управление | HTTP REST API Mihomo и IPC-интеграция с FlClashZ |
 
-### Возможности и отличия от upstream
+## Собственные доработки
 
-- VLESS, VMess, Shadowsocks, Trojan, Snell, TUIC и Hysteria; локальные HTTP/SOCKS-прокси с аутентификацией.
-- DNS с DoH/DoT и fake-ip, правила по доменам, IP и процессам, удалённые proxy/rule providers, балансировка и автоматический выбор узлов.
-- Собственные доработки FlClashZ: профильные геоданные (Z4), отмена активных тестов скорости через согласуемый IPC capability `speed-test-cancel-v1` (Z5), обновление движка до Alpha (Z6).
-- Для провайдеров: совместимые YAML-конфигурации Mihomo и удалённые провайдеры правил/узлов. HWID, брендинг и HTTP-заголовки подписок обрабатываются клиентом FlClashZ, а не ядром.
+- **Z4:** отдельные географические ресурсы для профилей (Patch 23).
+- **Z5:** отмена активных тестов скорости по уникальному идентификатору запроса через capability `speed-test-cancel-v1`; отмена при замене профиля, запуске/остановке сетевых слушателей и завершении ядра. Прежний IPC измерений сохранён. Изменения относятся к Go-адаптеру клиента.
+- **Z6:** интеграция Mihomo Alpha `faf5a5e0` с наработками Z5 при сохранении IPC revision 1 и адаптера FlClashZ 1.2.1.
 
-Для обычного использования установите клиент по ссылке выше. Совместимое ядро обновляется отдельно через клиент с проверкой подписанного манифеста; вручную заменять исполняемый файл не требуется.
+## Использование и обновления
 
-Проверки Z6: сборка ядра, IPC smoke test и выбранные Go-тесты. Полная сборка клиента и установщика, а также ручная Windows-приёмка не входили в этот выпуск.
+Для обычного использования установите FlClashZ по ссылке в шапке. При совместимости ядро обновляется отдельно через клиент без переустановки приложения. Ручная замена исполняемого файла не требуется.
 
-## English
+Пакет независимого релиза содержит:
 
-The primary core of FlClashZ, developed and released independently of the client. Supports Mihomo proxy protocols, TUN, DNS, routing rules, groups and providers.
+| Файл | Назначение |
+| --- | --- |
+| `FlClashCore.exe` | Исполняемый файл ядра Windows amd64 |
+| `core-manifest.json` | Подписанный манифест для проверки версии и целостности обновления |
 
-- Independent release target: Windows x64.
-- Dedicated Z core revisions and signed updates through a compatible client.
-- Z6 integrates Mihomo Alpha with Z5 changes and retains IPC revision 1 for client 1.2.1.
-- Core releases contain `FlClashCore.exe` and `core-manifest.json`.
+Ревизии Z обозначают собственную историю ядра FlClashZ, а не новые официальные версии Mihomo. Точная базовая версия, ревизии движка и адаптера, результаты проверок указаны в описаниях релизов. Поддержка конкретных возможностей IPC зависит от версии клиента.
 
-### Features and upstream differences
+## Для провайдеров
 
-- VLESS, VMess, Shadowsocks, Trojan, Snell, TUIC and Hysteria; local HTTP/SOCKS proxies with authentication.
-- DNS with DoH/DoT and fake-IP, domain/IP/process routing rules, remote proxy/rule providers, load balancing and automatic node selection.
-- FlClashZ-specific changes: per-profile geodata (Z4), active speed-test cancellation via the negotiated `speed-test-cancel-v1` IPC capability (Z5), and the Alpha engine update (Z6).
-- For providers: compatible Mihomo YAML configurations and remote rule/node providers. HWID, branding and subscription HTTP headers are handled by the FlClashZ client, not the core.
+Ядро работает с совместимыми YAML-конфигурациями Mihomo, включая группы прокси, удалённые списки узлов, правила маршрутизации и DNS. Для динамического обновления списков используются `proxy-providers` и `rule-providers`.
 
-For normal use, install the client linked above. A compatible core is updated independently through the client using a verified signed manifest; manual executable replacement is not required.
+Интеграция Remnawave, HWID, брендинг, данные подписки, кнопки продления и управление интерфейсом через HTTP-заголовки относятся к клиенту FlClashZ. Их настройка описана в документации клиента, а не в конфигурации ядра.
 
-Z6 validation covered the core build, IPC smoke test and selected Go tests. A full client/installer build and manual Windows acceptance were not part of this release.
+При использовании новых возможностей Mihomo проверяйте совместимость профиля с конкретной ревизией ядра и целевой версией клиента.
 
-## Документация / Documentation
+## Проверки релизов
 
-[Документация Mihomo / Mihomo documentation](https://wiki.metacubex.one/) · [Пример конфигурации / Configuration example](https://github.com/MetaCubeX/mihomo/blob/Alpha/docs/config.yaml) · [Web dashboard](https://github.com/MetaCubeX/metacubexd) · [Сборки / Actions](https://github.com/geliopat/Clash.Meta/actions)
+Для Z6 успешно выполнены сборка независимого ядра, IPC smoke test и выбранные Go-тесты. Полная сборка клиента/установщика и ручная Windows-приёмка не входили в этот выпуск. Подписанный релиз содержит сведения о происхождении сборки и проверенном артефакте.
 
-## Исходные проекты / Credits
+## Исходные проекты
 
 - [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo)
 - [Dreamacro/clash](https://github.com/Dreamacro/clash)
@@ -66,8 +71,6 @@ Z6 validation covered the core build, IPC smoke test and selected Go tests. A fu
 - [WireGuard/wireguard-go](https://github.com/WireGuard/wireguard-go)
 - [yaling888/clash-plus-pro](https://github.com/yaling888/clash)
 
-## Лицензия / License
-
-GPL-3.0. Сохраняются условия лицензии и требования исходного проекта. / Upstream license terms and requirements are retained.
+GPL-3.0. Сохраняются условия лицензии исходного проекта. Проект не является официальным релизом MetaCubeX.
 
 **In addition, any downstream projects not affiliated with `MetaCubeX` shall not contain the word `mihomo` in their names.**
