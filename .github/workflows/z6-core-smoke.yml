@@ -1,0 +1,76 @@
+name: Z6 core-only smoke build
+on:
+  push:
+    branches: [candidate/z6]
+    paths: ['.github/workflows/z6-core-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  core:
+    if: github.repository == 'geliopat/Clash.Meta' && github.ref == 'refs/heads/candidate/z6'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      GOWORK: 'off'
+      CGO_ENABLED: '0'
+      HOST_SHA: b142bd5043ef5380640e42741f5ab5b37912cb75
+      ENGINE_SHA: fa3e0d5147d6f218d9a5920c6514d69d8da7e4ca
+      CORE_VERSION: v1.19.34-z.6
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: geliopat/FlClashZ
+          ref: ${{ env.HOST_SHA }}
+          path: host
+          persist-credentials: false
+          submodules: false
+      - uses: actions/checkout@v5
+        with:
+          repository: geliopat/Clash.Meta
+          ref: ${{ env.ENGINE_SHA }}
+          path: host/core/third_party/mihomo
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: |
+            host/core/go.sum
+            host/core/third_party/mihomo/go.sum
+      - name: Build only the Windows core
+        working-directory: host/core
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -cne $env:HOST_SHA -or (git -C third_party/mihomo rev-parse HEAD).Trim() -cne $env:ENGINE_SHA) { throw 'Unexpected revisions' }
+          $env:GOOS = 'windows'; $env:GOARCH = 'amd64'; $env:GOAMD64 = 'v1'
+          $dir = Join-Path $env:RUNNER_TEMP 'z6-core'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $exe = Join-Path $dir 'FlClashCore.exe'
+          $flags = "-w -s -X github.com/metacubex/mihomo/constant.Version=v1.19.34 -X main.releaseVersion=$env:CORE_VERSION -X main.engineRevision=$env:ENGINE_SHA -X main.hostRevision=$env:HOST_SHA"
+          go build -mod=mod -trimpath -tags with_gvisor "-ldflags=$flags" -o $exe ./cmd/core
+          if ($LASTEXITCODE -ne 0) { throw 'Core build failed' }
+          $raw = & $exe --core-info
+          if ($LASTEXITCODE -ne 0) { throw 'Core identity failed' }
+          $info = $raw | ConvertFrom-Json
+          if ($info.product -cne 'FlClashZ-core' -or $info.version -cne $env:CORE_VERSION -or $info.mihomoVersion -cne 'v1.19.34' -or $info.engineRevision -cne $env:ENGINE_SHA -or $info.hostRevision -cne $env:HOST_SHA -or $info.ipcRevision -ne 1 -or $info.os -cne 'windows' -or $info.arch -cne 'amd64') { throw 'Identity mismatch' }
+          $raw | Set-Content -Encoding utf8NoBOM (Join-Path $dir 'core-info.json')
+          git diff -- go.mod go.sum | Set-Content -Encoding utf8NoBOM (Join-Path $dir 'host-dependency-diff.txt')
+          "CORE_DIR=$dir" >> $env:GITHUB_ENV
+      - name: Run existing IPC smoke test
+        working-directory: host
+        shell: pwsh
+        run: |
+          & .github/scripts/test-core-ipc.ps1 -Exe (Join-Path $env:CORE_DIR 'FlClashCore.exe') -Version $env:CORE_VERSION -Engine $env:ENGINE_SHA -HostRevision $env:HOST_SHA
+      - name: Test changed core packages
+        working-directory: host/core
+        shell: pwsh
+        run: |
+          go test -mod=readonly -count=1 -tags with_gvisor -timeout 5m github.com/metacubex/mihomo/dns github.com/metacubex/mihomo/transport/xhttp github.com/metacubex/mihomo/adapter/provider
+          if ($LASTEXITCODE -ne 0) { throw 'Core tests failed' }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: z6-core-unsigned
+          path: ${{ env.CORE_DIR }}
+          if-no-files-found: error
+          retention-days: 7
