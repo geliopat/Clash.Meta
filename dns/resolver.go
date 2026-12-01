@@ -415,6 +415,8 @@ func (r *Resolver) ClearCache() {
 
 func (r *Resolver) ResetConnection() {
 	if r != nil {
+		// Forget in-flight lookups on both sides of the network reset.
+		r.group.Reset()
 		for _, c := range r.main {
 			c.ResetConnection()
 		}
@@ -424,6 +426,7 @@ func (r *Resolver) ResetConnection() {
 		if dr := r.defaultResolver; dr != nil {
 			dr.ResetConnection()
 		}
+		r.group.Reset()
 	}
 }
 
