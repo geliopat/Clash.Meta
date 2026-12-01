@@ -1,92 +1,44 @@
-<h1 align="center">
-  <img src="Meta.png" alt="Meta Kennel" width="200">
-  <br>Meta Kernel<br>
-</h1>
+<div align="center">
 
-<h3 align="center">Another Mihomo Kernel.</h3>
+<img src="Meta.png" alt="Meta Kernel" width="120">
 
-<p align="center">
-  <a href="https://goreportcard.com/report/github.com/MetaCubeX/mihomo">
-    <img src="https://goreportcard.com/badge/github.com/MetaCubeX/mihomo?style=flat-square">
-  </a>
-  <img src="https://img.shields.io/github/go-mod/go-version/MetaCubeX/mihomo/Alpha?style=flat-square">
-  <a href="https://github.com/MetaCubeX/mihomo/releases">
-    <img src="https://img.shields.io/github/release/MetaCubeX/mihomo/all.svg?style=flat-square">
-  </a>
-  <a href="https://github.com/MetaCubeX/mihomo">
-    <img src="https://img.shields.io/badge/release-Meta-00b4f0?style=flat-square">
-  </a>
-</p>
+# Clash.Meta — FlClashZ Core
 
-## Features
+**Независимое ядро FlClashZ на базе Mihomo / Independent Mihomo-based FlClashZ core**
 
-- Local HTTP/HTTPS/SOCKS server with authentication support
-- VMess, VLESS, Shadowsocks, Trojan, Snell, TUIC, Hysteria protocol support
-- Built-in DNS server that aims to minimize DNS pollution attack impact, supports DoH/DoT upstream and fake IP.
-- Rules based off domains, GEOIP, IPCIDR or Process to forward packets to different nodes
-- Remote groups allow users to implement powerful rules. Supports automatic fallback, load balancing or auto select node
-  based off latency
-- Remote providers, allowing users to get node lists remotely instead of hard-coding in config
-- Netfilter TCP redirecting. Deploy Mihomo on your Internet gateway with `iptables`.
-- Comprehensive HTTP RESTful API controller
+[![Core release](https://img.shields.io/github/v/release/geliopat/Clash.Meta?style=flat-square&label=Core)](https://github.com/geliopat/Clash.Meta/releases/latest) [![License](https://img.shields.io/github/license/geliopat/Clash.Meta?style=flat-square)](LICENSE)
 
-## Dashboard
+</div>
 
-A web dashboard with first-class support for this project has been created; it can be checked out at [metacubexd](https://github.com/MetaCubeX/metacubexd).
+## Русский
 
-## Configration example
+Основное ядро проекта [FlClashZ](https://github.com/geliopat/FlClashZ). Разрабатывается и выпускается отдельно от клиента. Поддерживает прокси-протоколы Mihomo, TUN, DNS, правила маршрутизации, группы и провайдеры.
 
-Configuration example is located at [/docs/config.yaml](https://github.com/MetaCubeX/mihomo/blob/Alpha/docs/config.yaml).
+- Целевая платформа независимых релизов: Windows x64.
+- Собственные ревизии ядра Z и подписанные обновления через совместимый клиент.
+- Ревизия Z6 интегрирует Mihomo Alpha с изменениями Z5 и сохраняет IPC revision 1 для клиента 1.2.1.
+- В релиз ядра входят `FlClashCore.exe` и `core-manifest.json`.
 
-## Docs
+Проверки Z6: сборка ядра, IPC smoke test и выбранные Go-тесты. Полная сборка клиента и установщика, а также ручная Windows-приёмка не входили в этот выпуск.
 
-Documentation can be found in [mihomo Docs](https://wiki.metacubex.one/).
+## English
 
-## For development
+The primary core of FlClashZ, developed and released independently of the client. Supports Mihomo proxy protocols, TUN, DNS, routing rules, groups and providers.
 
-Requirements:
-[Go 1.20 or newer](https://go.dev/dl/)
+- Independent release target: Windows x64.
+- Dedicated Z core revisions and signed updates through a compatible client.
+- Z6 integrates Mihomo Alpha with Z5 changes and retains IPC revision 1 for client 1.2.1.
+- Core releases contain `FlClashCore.exe` and `core-manifest.json`.
 
-Build mihomo:
+Z6 validation covered the core build, IPC smoke test and selected Go tests. A full client/installer build and manual Windows acceptance were not part of this release.
 
-```shell
-git clone https://github.com/MetaCubeX/mihomo.git
-cd mihomo && go mod download
-go build
-```
+## Документация / Documentation
 
-Set go proxy if a connection to GitHub is not possible:
+[Документация Mihomo / Mihomo documentation](https://wiki.metacubex.one/) · [Пример конфигурации / Configuration example](https://github.com/MetaCubeX/mihomo/blob/Alpha/docs/config.yaml) · [Web dashboard](https://github.com/MetaCubeX/metacubexd) · [Сборки / Actions](https://github.com/geliopat/Clash.Meta/actions)
 
-```shell
-go env -w GOPROXY=https://goproxy.io,direct
-```
+## Исходные проекты / Credits
 
-Build with gvisor tun stack:
-
-```shell
-go build -tags with_gvisor
-```
-
-### IPTABLES configuration
-
-Work on Linux OS which supported `iptables`
-
-```yaml
-# Enable the TPROXY listener
-tproxy-port: 9898
-
-iptables:
-  enable: true # default is false
-  inbound-interface: eth0 # detect the inbound interface, default is 'lo'
-```
-
-## Debugging
-
-Check [wiki](https://wiki.metacubex.one/api/#debug) to get an instruction on using debug
-API.
-
-## Credits
-
+- [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo)
 - [Dreamacro/clash](https://github.com/Dreamacro/clash)
 - [SagerNet/sing-box](https://github.com/SagerNet/sing-box)
 - [riobard/go-shadowsocks2](https://github.com/riobard/go-shadowsocks2)
@@ -94,8 +46,8 @@ API.
 - [WireGuard/wireguard-go](https://github.com/WireGuard/wireguard-go)
 - [yaling888/clash-plus-pro](https://github.com/yaling888/clash)
 
-## License
+## Лицензия / License
 
-This software is released under the GPL-3.0 license.
+GPL-3.0. Сохраняются условия лицензии и требования исходного проекта. / Upstream license terms and requirements are retained.
 
 **In addition, any downstream projects not affiliated with `MetaCubeX` shall not contain the word `mihomo` in their names.**
